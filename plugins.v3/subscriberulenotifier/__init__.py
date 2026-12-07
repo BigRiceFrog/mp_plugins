@@ -493,9 +493,8 @@ class SubscribeRuleNotifier(_PluginBase):
         for item in history:
             failed = item.get("status") != "success"
             poster = item.get("poster")
-            content_cell: List[Dict[str, Any]] = []
             if isinstance(poster, str) and poster.startswith(("http://", "https://")):
-                content_cell.append({
+                poster_cell: Dict[str, Any] = {
                     "component": "VImg",
                     "props": {
                         "src": poster,
@@ -503,82 +502,93 @@ class SubscribeRuleNotifier(_PluginBase):
                         "height": 90,
                         "cover": True,
                         "rounded": "md",
-                        "class": "flex-shrink-0 bg-grey-lighten-3",
-                        "style": {
-                            "width": "60px",
-                            "height": "90px",
-                            "minWidth": "60px",
-                            "maxWidth": "60px",
-                            "flex": "0 0 60px",
-                        },
+                        "class": "bg-grey-lighten-3",
+                        "style": {"width": "60px", "height": "90px"},
                     },
-                })
+                }
             else:
-                content_cell.append({
+                poster_cell = {
                     "component": "div",
-                    "props": {"class": "flex-shrink-0 d-flex align-center justify-center "
-                                               "bg-grey-lighten-3 rounded text-medium-emphasis",
+                    "props": {"class": "d-flex align-center justify-center bg-grey-lighten-3 "
+                                               "rounded text-medium-emphasis",
                               "style": {"width": "60px", "height": "90px", "fontSize": "11px"}},
                     "text": "无图",
-                })
-            rows.append({
-                "component": "div",
-                "props": {
-                    "class": "d-flex align-center px-4 py-2",
-                    "style": {"gap": "12px", "lineHeight": "1.5",
-                              "borderTop": "1px solid rgba(0, 0, 0, 0.08)"},
+                }
+
+            meta: List[Dict[str, Any]] = [
+                {
+                    "component": "VChip",
+                    "props": {"size": "x-small", "variant": "flat", "rounded": "pill",
+                              "color": "error" if failed else "success"},
+                    "text": "失败" if failed else "成功",
                 },
-                "content": [
-                    *content_cell,
-                    {
-                        "component": "VChip",
-                        "props": {
-                            "size": "x-small",
-                            "variant": "flat",
-                            "rounded": "pill",
-                            "color": "error" if failed else "success",
-                        },
-                        "text": "失败" if failed else "成功",
-                    },
-                    {
-                        "component": "div",
-                        "props": {"class": "flex-shrink-0", "style": {"width": "150px",
-                                                                     "fontSize": "14px"}},
-                        "text": datetime.fromtimestamp(item["time"]).strftime("%Y-%m-%d %H:%M:%S"),
-                    },
-                    {
-                        "component": "div",
-                        "props": {"class": "flex-shrink-0 text-no-wrap",
-                                  "style": {"maxWidth": "170px", "fontSize": "14px"}},
-                        "text": item.get("subscription") or "订阅",
-                    },
-                    {
-                        "component": "div",
-                        "props": {"class": "flex-shrink-0", "style": {"width": "64px",
-                                                                     "fontSize": "14px"}},
-                        "text": f"{item.get('count', 0)} 条",
-                    },
-                    {
-                        "component": "div",
-                        "props": {"class": "flex-shrink-0 text-no-wrap",
-                                  "style": {"maxWidth": "150px", "fontSize": "12px"}},
-                        "text": item.get("channels") or "",
-                    },
-                    {
-                        "component": "div",
-                        "props": {"style": {"flex": "1 1 220px", "minWidth": "160px"}},
-                        "content": [{
-                            "component": "div",
-                            "props": {
-                                "class": "text-medium-emphasis",
-                                "style": {"fontSize": "13px", "whiteSpace": "pre-wrap",
-                                          "overflowWrap": "anywhere", "maxHeight": "160px",
-                                          "overflow": "auto", "lineHeight": "1.5"},
+                {
+                    "component": "span",
+                    "props": {"style": {"fontSize": "13px", "fontWeight": "500"}},
+                    "text": item.get("subscription") or "订阅",
+                },
+                {
+                    "component": "span",
+                    "props": {"class": "text-medium-emphasis", "style": {"fontSize": "12px"}},
+                    "text": f"命中 {item.get('count', 0)} 条",
+                },
+            ]
+            if item.get("channels"):
+                meta.append({
+                    "component": "span",
+                    "props": {"class": "text-medium-emphasis", "style": {"fontSize": "12px"}},
+                    "text": item.get("channels"),
+                })
+
+            rows.append({
+                "component": "VCard",
+                "props": {"variant": "flat", "rounded": "lg", "class": "mb-3",
+                          "style": {"border": "1px solid rgba(0, 0, 0, 0.08)"}},
+                "content": [{
+                    "component": "VCardText",
+                    "props": {"class": "pa-3"},
+                    "content": [{
+                        "component": "VRow",
+                        "props": {"no-gutters": True, "align": "start"},
+                        "content": [
+                            {
+                                "component": "VCol",
+                                "props": {"cols": "auto", "class": "pr-3 py-1"},
+                                "content": [poster_cell],
                             },
-                            "text": item.get("error") or (item.get("text") or ""),
-                        }],
-                    },
-                ],
+                            {
+                                "component": "VCol",
+                                "props": {"class": "py-1"},
+                                "content": [
+                                    {
+                                        "component": "div",
+                                        "props": {"class": "d-flex flex-wrap align-center",
+                                                  "style": {"gap": "8px"}},
+                                        "content": meta + [
+                                            {
+                                                "component": "span",
+                                                "props": {"class": "text-medium-emphasis",
+                                                          "style": {"fontSize": "12px"}},
+                                                "text": datetime.fromtimestamp(
+                                                    item["time"]).strftime("%Y-%m-%d %H:%M:%S"),
+                                            }
+                                        ],
+                                    },
+                                    {
+                                        "component": "div",
+                                        "props": {
+                                            "class": "text-medium-emphasis mt-2",
+                                            "style": {"fontSize": "13px", "whiteSpace": "pre-wrap",
+                                                      "overflowWrap": "anywhere", "lineHeight": "1.5",
+                                                      "maxHeight": "180px", "overflow": "auto"},
+                                        },
+                                        "text": item.get("error") or (item.get("text") or ""),
+                                    },
+                                ],
+                            },
+                        ],
+                    }],
+                }],
             })
 
         if not rows:
@@ -587,34 +597,6 @@ class SubscribeRuleNotifier(_PluginBase):
                 "props": {"class": "text-center text-medium-emphasis py-8"},
                 "text": "暂无通知记录",
             }]
-
-        header = {
-            "component": "div",
-            "props": {"class": "d-flex align-center px-4 py-2 bg-grey-lighten-5 text-medium-emphasis",
-                      "style": {"gap": "12px", "fontSize": "13px"}},
-            "content": [
-                {"component": "div", "props": {"class": "flex-shrink-0", "style": {"width": "60px"}},
-                 "text": ""},
-                {"component": "div", "props": {"class": "flex-shrink-0", "style": {"width": "48px"}},
-                 "text": "状态"},
-                {"component": "div", "props": {"class": "flex-shrink-0", "style": {"width": "150px"}},
-                 "text": "推送时间"},
-                {"component": "div", "props": {"class": "flex-shrink-0", "style": {"width": "170px"}},
-                 "text": "订阅"},
-                {"component": "div", "props": {"class": "flex-shrink-0", "style": {"width": "64px"}},
-                 "text": "命中"},
-                {"component": "div", "props": {"class": "flex-shrink-0", "style": {"width": "150px"}},
-                 "text": "渠道"},
-                {"component": "div", "props": {"style": {"flex": "1 1 220px", "minWidth": "160px"}},
-                 "text": "内容"},
-            ],
-        }
-
-        stats = [
-            {"title": "通知总数", "value": str(total)},
-            {"title": "发送成功", "value": str(success)},
-            {"title": "最近推送", "value": latest},
-        ]
 
         return [
             {
@@ -631,59 +613,114 @@ class SubscribeRuleNotifier(_PluginBase):
                                 "content": [
                                     {
                                         "component": "VCardText",
-                                        "props": {"class": "d-flex flex-wrap ga-6 px-4 py-3"},
+                                        "props": {"class": "pa-3"},
                                         "content": [
                                             {
-                                                "component": "div",
-                                                "props": {"class": "d-flex flex-column"},
+                                                "component": "VRow",
+                                                "props": {"no-gutters": True, "align": "center"},
                                                 "content": [
-                                                    {"component": "span",
-                                                     "props": {"class": "text-medium-emphasis",
-                                                               "style": {"fontSize": "13px"}},
-                                                     "text": stat["title"]},
-                                                    {"component": "span",
-                                                     "props": {"class": "text-h6"},
-                                                     "text": stat["value"]},
+                                                    {
+                                                        "component": "VCol",
+                                                        "props": {"cols": 4, "md": 2},
+                                                        "content": [
+                                                            {"component": "div",
+                                                             "props": {"class": "text-medium-emphasis",
+                                                                       "style": {"fontSize": "12px"}},
+                                                             "text": "通知总数"},
+                                                            {"component": "div",
+                                                             "props": {"style": {"fontSize": "20px",
+                                                                                 "fontWeight": "500"}},
+                                                             "text": str(total)},
+                                                        ],
+                                                    },
+                                                    {
+                                                        "component": "VCol",
+                                                        "props": {"cols": 4, "md": 2},
+                                                        "content": [
+                                                            {"component": "div",
+                                                             "props": {"class": "text-medium-emphasis",
+                                                                       "style": {"fontSize": "12px"}},
+                                                             "text": "发送成功"},
+                                                            {"component": "div",
+                                                             "props": {"style": {"fontSize": "20px",
+                                                                                 "fontWeight": "500"}},
+                                                             "text": str(success)},
+                                                        ],
+                                                    },
+                                                    {
+                                                        "component": "VCol",
+                                                        "props": {"cols": 4, "md": 3},
+                                                        "content": [
+                                                            {"component": "div",
+                                                             "props": {"class": "text-medium-emphasis",
+                                                                       "style": {"fontSize": "12px"}},
+                                                             "text": "最近推送"},
+                                                            {"component": "div",
+                                                             "props": {"style": {"fontSize": "14px",
+                                                                                 "fontWeight": "500"}},
+                                                             "text": latest},
+                                                        ],
+                                                    },
+                                                    {
+                                                        "component": "VCol",
+                                                        "props": {"cols": 12, "md": 5,
+                                                                  "class": "d-flex flex-wrap align-center "
+                                                                           "justify-md-end mt-3 mt-md-0"},
+                                                        "content": [
+                                                            {"component": "div",
+                                                             "props": {"class": "text-medium-emphasis",
+                                                                       "style": {"fontSize": "12px"}},
+                                                             "text": "保存天数可在插件设置中修改"},
+                                                            {
+                                                                "component": "VBtn",
+                                                                "props": {
+                                                                    "size": "small",
+                                                                    "variant": "tonal",
+                                                                    "color": "error",
+                                                                    "prepend-icon": "mdi-delete-outline",
+                                                                    "class": "ml-md-3 mt-2 mt-md-0",
+                                                                    "onclick": (
+                                                                        "function(e) { "
+                                                                        "var t = e && (e.currentTarget || e.target); "
+                                                                        "var btn = t && t.closest ? t.closest('button') : null; "
+                                                                        "if (!btn) { "
+                                                                        "var all = document.querySelectorAll('button'); "
+                                                                        "for (var i = 0; i < all.length; i++) { "
+                                                                        "if (all[i].textContent.indexOf('清除缓存') >= 0"
+                                                                        " || all[i].textContent.indexOf('清除中') >= 0"
+                                                                        " || all[i].textContent.indexOf('清除失败') >= 0)"
+                                                                        " { btn = all[i]; break } } } "
+                                                                        "if (!window.MoviePilotAPI) { "
+                                                                        "if (btn) { btn.innerHTML = '<span>接口未就绪，请刷新页面</span>' } "
+                                                                        "return } "
+                                                                        "if (btn) { btn.setAttribute('disabled', 'disabled'); "
+                                                                        "btn.style.opacity = '0.6'; "
+                                                                        "btn.innerHTML = '<span>清除中…</span>' } "
+                                                                        "window.MoviePilotAPI.post('plugin/SubscribeRuleNotifier/clear', {})"
+                                                                        ".then(function(r) { "
+                                                                        "if (r && r.success === false) { "
+                                                                        "if (btn) { btn.removeAttribute('disabled'); "
+                                                                        "btn.style.opacity = ''; "
+                                                                        "btn.innerHTML = '<span>清除失败，点击重试</span>' } "
+                                                                        "return } "
+                                                                        "window.location.reload() })"
+                                                                        ".catch(function(err) { console.error(err); "
+                                                                        "if (btn) { btn.removeAttribute('disabled'); "
+                                                                        "btn.style.opacity = ''; "
+                                                                        "btn.innerHTML = '<span>清除失败，点击重试</span>' } }) }"
+                                                                    ),
+                                                                },
+                                                                "text": "清除缓存",
+                                                            },
+                                                        ],
+                                                    },
                                                 ],
                                             }
-                                            for stat in stats
-                                        ] + [
-                                            {
-                                                "component": "div",
-                                                "props": {"class": "text-medium-emphasis align-self-center",
-                                                          "style": {"marginLeft": "auto",
-                                                                    "fontSize": "12px"}},
-                                                "text": "保存天数可在插件设置中修改",
-                                            },
-                                            {
-                                                "component": "VBtn",
-                                                "props": {
-                                                    "size": "x-small",
-                                                    "variant": "tonal",
-                                                    "color": "error",
-                                                    "prepend-icon": "mdi-delete-outline",
-                                                    "class": "align-self-center ml-2",
-                                                    "onclick": (
-                                                        "function(e) { "
-                                                        "if (!confirm('确定清除所有通知记录与去重缓存吗？清除后同一资源将可再次提醒。')) { return } "
-                                                        "window.MoviePilotAPI.post('plugin/SubscribeRuleNotifier/clear', {})"
-                                                        ".then(function(r) { "
-                                                        "if (r && r.success === false) { alert(r.message || '清除失败') } "
-                                                        "else { alert('已清除通知记录与去重缓存'); window.location.reload() } })"
-                                                        ".catch(function(err) { console.error(err); alert('清除失败') }) }"
-                                                    ),
-                                                },
-                                                "text": "清除缓存",
-                                            },
                                         ],
                                     },
                                 ],
                             },
-                            {
-                                "component": "VCard",
-                                "props": {"variant": "tonal", "rounded": "lg"},
-                                "content": [header, *rows],
-                            },
+                            *rows,
                         ],
                     },
                 ],
