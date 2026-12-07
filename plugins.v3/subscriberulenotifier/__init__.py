@@ -10,6 +10,8 @@
 在一轮订阅搜索结束时读取这份结果并汇总提醒，不重复执行过滤，也不改动搜索链路。
 """
 
+import hashlib
+import re
 import threading
 import time
 from datetime import datetime
@@ -18,6 +20,11 @@ from typing import Any, Dict, List, Optional, Tuple
 from app.schemas.types import MessageType, NotificationChannel
 from app.sdk.logging import logger
 from app.plugins import _PluginBase
+
+try:
+    from app.foundation import size as _size_tools
+except Exception:
+    _size_tools = None
 
 try:
     from app.application.subscription.activity import (
@@ -83,6 +90,39 @@ def _wrap_finish(original):
     return wrapper
 
 
+def _resource_key(torrent: Any) -> str:
+    """复刻订阅活动生成资源去重键的算法，便于关联种子元数据。"""
+    site_id = getattr(torrent, "site", None)
+    title = str(getattr(torrent, "title", ""))[:500]
+    return hashlib.sha256(f"{site_id}:{getattr(torrent, 'tid', None) or title}".encode()).hexdigest()[:32]
+
+
+def _wrap_resource(original):
+    """记录被拦截资源的种子元数据，供通知按 MP 订阅消息格式展示。"""
+
+    def wrapper(run, context, decision, reason=None):
+        try:
+            torrent = getattr(context, "torrent_info", context)
+            extras = getattr(run, "_srn_resource_extra", None)
+            if extras is None:
+                extras = {}
+                setattr(run, "_srn_resource_extra", extras)
+            extras[_resource_key(torrent)] = {
+                "size": getattr(torrent, "size", None),
+                "pubdate": getattr(torrent, "pubdate", None),
+                "freedate": getattr(torrent, "freedate_diff", None),
+                "seeders": getattr(torrent, "seeders", None),
+                "volume_factor": getattr(torrent, "volume_factor", None),
+            }
+        except Exception:
+            pass
+        return original(run, context, decision, reason)
+
+    wrapper.__srn_wrapped__ = True
+    wrapper.__wrapped__ = original
+    return wrapper
+
+
 def _install_runtime_patch() -> bool:
     """幂等地安装订阅活动运行时钩子。"""
     if SubscriptionActivityRun is None or SubscriptionActivityService is None:
@@ -98,6 +138,9 @@ def _install_runtime_patch() -> bool:
         if not getattr(current_finish, "__srn_wrapped__", False):
             SubscriptionActivityService._finish_run = staticmethod(_wrap_finish(current_finish))
             logger.info("【订阅规则拦截提醒】运行时钩子已就绪")
+        current_resource = getattr(SubscriptionActivityRun, "resource", None)
+        if current_resource is not None and not getattr(current_resource, "__srn_wrapped__", False):
+            SubscriptionActivityRun.resource = _wrap_resource(current_resource)
         return True
 
 
@@ -109,7 +152,7 @@ class SubscribeRuleNotifier(_PluginBase):
     # 插件图标
     plugin_icon = "Wecom_A.png"
     # 插件版本
-    plugin_version = "1.0.1"
+    plugin_version = "1.0.2"
     # 插件作者
     plugin_author = "BigRiceFrog"
     # 作者主页
@@ -183,9 +226,6 @@ class SubscribeRuleNotifier(_PluginBase):
     def get_command() -> List[Dict[str, Any]]:
         return []
 
-    def get_api(self) -> List[Dict[str, Any]]:
-        return []
-
     def get_service(self) -> List[Dict[str, Any]]:
         return []
 
@@ -230,6 +270,7 @@ class SubscribeRuleNotifier(_PluginBase):
             return
 
         rejected = []
+        extras = getattr(run, "_srn_resource_extra", None) or {}
         for resource in self._detail_resources(snapshot):
             if str(resource.get("decision")) != "rejected":
                 continue
@@ -239,11 +280,17 @@ class SubscribeRuleNotifier(_PluginBase):
             resource_id = str(resource.get("resource_id") or "")
             if not resource_id:
                 continue
+            extra = extras.get(resource_id) or {}
             rejected.append({
                 "id": resource_id,
                 "title": str(resource.get("title") or "未知资源"),
                 "site": str(resource.get("site") or ""),
                 "reason": reason,
+                "size": extra.get("size"),
+                "pubdate": extra.get("pubdate"),
+                "freedate": extra.get("freedate"),
+                "seeders": extra.get("seeders"),
+                "volume_factor": extra.get("volume_factor"),
             })
         if not rejected:
             return
@@ -342,33 +389,123 @@ class SubscribeRuleNotifier(_PluginBase):
             return {"success": False, "message": str(error)}
 
     def _notify(self, subscribe: Any, items: List[Dict[str, Any]]) -> None:
-        """异步发送通知，避免阻塞订阅搜索线程。"""
+        """按 MP 订阅消息格式逐资源推送，异步执行避免阻塞订阅搜索线程。"""
         name = getattr(subscribe, "name", None) or getattr(subscribe, "keyword", None) or "订阅"
-        lines = [f"《{name}》本轮搜索已找到匹配资源，但未命中下载规则，未自动下载："]
-        for item in items[: self._max_items]:
-            site = f"【{item['site']}】" if item["site"] else ""
-            lines.append(f"· {site}{item['title']}（{item['reason']}）")
-        if len(items) > self._max_items:
-            lines.append(f"· 另有 {len(items) - self._max_items} 个资源未列出")
-        lines.append("")
-        lines.append(f"同一资源 {self._dedupe_days} 天内不会重复提醒。")
-        text = "\n".join(lines)
+        year = getattr(subscribe, "year", None)
+        title_year = f"{name} ({year})" if year and str(year) not in str(name) else str(name)
+        poster = getattr(subscribe, "poster", None)
+        # 与 MP 消息一致：优先使用横版背景图，避免竖版海报在图文卡片中被裁切
+        image = getattr(subscribe, "backdrop", None) or poster
+
+        shown = items[: self._max_items]
+        if not shown:
+            return
+        cards: List[Tuple[str, str]] = []
+        for index, item in enumerate(shown):
+            text = self._format_resource(item)
+            if index == len(shown) - 1 and len(items) > len(shown):
+                text = f"{text}\n另有 {len(items) - len(shown)} 个资源未推送"
+            cards.append((f"{title_year} 发现资源但未命中下载规则", text))
 
         threading.Thread(
-            target=self._send_to_channels,
-            args=(
-                f"【订阅规则拦截】{name}",
-                text,
-                getattr(subscribe, "poster", None),
-                name,
-                len(items),
-            ),
+            target=self._dispatch,
+            args=(cards, name, len(items), poster, image),
             daemon=True,
             name="SubscribeRuleNotifier",
         ).start()
-    def _send_to_channels(self, title: str, text: str, poster: Optional[str],
-                          subscription: str, count: int) -> None:
-        """按选择的多渠道推送，并只写入一条详情页记录。"""
+
+    @staticmethod
+    def _format_resource(item: Dict[str, Any]) -> str:
+        """按 MP 下载通知模板的字段顺序生成正文。"""
+        lines: List[str] = []
+        if item.get("site"):
+            lines.append(f"站点：{item['site']}")
+        quality = SubscribeRuleNotifier._quality_from_title(str(item.get("title") or ""))
+        if quality:
+            lines.append(f"质量：{quality}")
+        size = SubscribeRuleNotifier._format_size(item.get("size"))
+        if size:
+            lines.append(f"大小：{size}")
+        if item.get("title"):
+            lines.append(f"种子：{item['title']}")
+        if item.get("pubdate"):
+            lines.append(f"发布时间：{item['pubdate']}")
+        if item.get("freedate"):
+            lines.append(f"免费时间：{item['freedate']}")
+        if item.get("seeders"):
+            lines.append(f"做种数：{item['seeders']}")
+        if item.get("volume_factor"):
+            lines.append(f"促销：{item['volume_factor']}")
+        lines.append(f"拦截原因：{item.get('reason') or REASON_FILTER_FALLBACK}")
+        return "\n".join(lines)
+
+    @staticmethod
+    def _format_size(value: Any) -> str:
+        """把种子字节数格式化为与 MP 通知一致的紧凑容量文本。"""
+        if value in (None, ""):
+            return ""
+        text = str(value).strip()
+        if not text.replace(".", "").isdigit():
+            return text
+        if _size_tools is not None:
+            try:
+                return _size_tools.format_compact_size(value)
+            except Exception:
+                pass
+        number = float(text)
+        for unit in ("B", "K", "M", "G", "T"):
+            if number < 1024 or unit == "T":
+                return f"{number:.2f}".rstrip("0").rstrip(".") + unit
+            number /= 1024
+        return text
+
+    @staticmethod
+    def _quality_from_title(title: str) -> str:
+        """从种子标题中提取来源与分辨率，近似 MP 的 resource_term。"""
+        source = ""
+        match = re.search(r"(REMUX|BLU-?RAY|WEB-?DL|WEBRIP|HDTV|DVDRIP|UHD)", title, re.I)
+        if match:
+            raw = match.group(1).upper()
+            source = {
+                "BLURAY": "BluRay", "BLU-RAY": "BluRay", "REMUX": "Remux",
+                "WEB-DL": "WEB-DL", "WEBDL": "WEB-DL", "WEBRIP": "WEBRip",
+                "HDTV": "HDTV", "DVDRIP": "DVDRip", "UHD": "UHD",
+            }.get(raw, raw)
+        resolution = ""
+        match = re.search(r"(2160p|1080p|720p|480p|\d+K)", title, re.I)
+        if match:
+            resolution = match.group(1)
+            if resolution.lower().endswith("k"):
+                resolution = resolution.upper()
+        return " ".join(part for part in (source, resolution) if part)
+
+    def _dispatch(self, cards: List[Tuple[str, str]], subscription: str,
+                  count: int, poster: Optional[str], image: Optional[str]) -> None:
+        """逐张卡片发送，最后汇总写入一条详情页记录。"""
+        errors: List[str] = []
+        for title, text in cards:
+            errors.extend(self._send_card(title, text, image))
+
+        status = "failed" if errors else "success"
+        if status == "success":
+            logger.info(
+                f"{self.LOG_TAG}已发送提醒：{cards[0][0]}"
+                f"（{self._channel_labels(self._normalize_channels(self._channels))}）"
+            )
+        else:
+            logger.error(f"{self.LOG_TAG}部分渠道发送失败：{'; '.join(errors)}")
+        self._record_history(
+            subscription,
+            count,
+            "\n\n".join(text for _, text in cards),
+            status,
+            "; ".join(errors) if errors else None,
+            self._channel_labels(self._normalize_channels(self._channels)),
+            poster,
+        )
+
+    def _send_card(self, title: str, text: str, image: Optional[str]) -> List[str]:
+        """按选择的多渠道推送单张卡片，返回失败原因。"""
         selected = self._normalize_channels(self._channels)
         send_web = "web" in selected
         if "all" in selected:
@@ -384,34 +521,22 @@ class SubscribeRuleNotifier(_PluginBase):
         # 只有显式选择「MP 通知中心」时才写入站内通知历史
         for external_channel in external_channels:
             try:
-                self._post(title, text, poster, external_channel, False)
+                self._post(title, text, image, external_channel, False)
             except Exception as error:
                 label = external_channel.value if external_channel else "所有已启用渠道"
                 errors.append(f"{label}: {error}")
                 logger.error(f"{self.LOG_TAG}通过 {label} 发送提醒失败：{error}")
         if send_web:
             try:
-                self._post(title, text, poster, NotificationChannel.Web, True)
+                self._post(title, text, image, NotificationChannel.Web, True)
             except Exception as error:
                 errors.append(f"MP 通知中心: {error}")
                 logger.error(f"{self.LOG_TAG}写入 MP 通知中心失败：{error}")
+        return errors
 
-        status = "failed" if errors else "success"
-        if status == "success":
-            logger.info(f"{self.LOG_TAG}已发送提醒：{title}（{self._channel_labels(selected)}）")
-        self._record_history(
-            subscription,
-            count,
-            text,
-            status,
-            "; ".join(errors) if errors else None,
-            self._channel_labels(selected),
-            poster,
-        )
-
-    def _post(self, title: str, text: str, poster: Optional[str],
+    def _post(self, title: str, text: str, image: Optional[str],
               channel: Optional[NotificationChannel], save_history: bool) -> None:
-        """向单个渠道投递一条消息。"""
+        """向单个渠道投递一条消息，图片作为图文封面（与 MP 订阅消息一致）。"""
         kwargs: Dict[str, Any] = {
             "channel": channel,
             "mtype": MessageType.Subscribe,
@@ -419,11 +544,8 @@ class SubscribeRuleNotifier(_PluginBase):
             "text": text,
             "save_history": save_history,
         }
-        if isinstance(poster, str) and poster.startswith(("http://", "https://")):
-            kwargs["image"] = poster
-            # 企微图文卡片会按方形裁切竖版海报，改发原生原图保证海报完整可见
-            if channel is not NotificationChannel.Web:
-                kwargs["native_image"] = True
+        if isinstance(image, str) and image.startswith(("http://", "https://")):
+            kwargs["image"] = image
         self.post_message(**kwargs)
 
     def _history_ttl(self) -> int:
@@ -855,7 +977,7 @@ class SubscribeRuleNotifier(_PluginBase):
                                         "component": "VTextField",
                                         "props": {
                                             "model": "max_items",
-                                            "label": "单条通知最多列出资源数",
+                                            "label": "单次最多提醒资源数",
                                             "placeholder": "10",
                                         },
                                     }
