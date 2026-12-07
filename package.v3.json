@@ -3,13 +3,14 @@
     "name": "订阅规则拦截提醒",
     "description": "订阅搜索找到匹配资源、但被过滤规则或订阅筛选条件拦截未下载时，通过企业微信/MP 通知中心提醒；插件详情页可查看推送记录，支持一键清除记录与去重缓存，同一资源在去重周期内只提醒一次。",
     "labels": "订阅,通知,企业微信,MP通知中心,过滤规则",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "icon": "Wecom_A.png",
     "author": "BigRiceFrog",
     "level": 2,
     "system_version": ">=3.2.3,<4",
     "plugin_readme": "https://raw.githubusercontent.com/BigRiceFrog/mp_plugins/main/plugins.v3/subscriberulenotifier/README.md",
     "history": {
+      "v1.0.1": "详情页清除缓存改为二次点击确认（5 秒未确认自动复位），替代被浏览器拦截的 confirm 弹窗；详情页适配移动端：统计区与按钮响应式换行、推送记录卡片式布局并自动换行。",
       "v1.0.0": "首个正式版：订阅搜索拦截提醒、多渠道推送（企业微信/MP 通知中心/所有已启用渠道）、企微海报原图发送、同资源去重、详情页推送记录（海报缩略图）、可配置保存天数、一键清除记录与去重缓存。"
     }
   }
