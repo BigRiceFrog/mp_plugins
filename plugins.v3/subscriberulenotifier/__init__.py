@@ -51,6 +51,10 @@ REASON_FILTER_FALLBACK = "不符合筛选条件"
 _MAX_NOTIFIED = 2000
 # 详情页通知记录最多保留的条目数
 _MAX_HISTORY = 300
+# 一次「推送选中」最多重发的条数
+_MAX_REPUSH = 10
+# 重推时请求最多等待的秒数，超时后转后台继续
+_REPUSH_WAIT = 12
 # 通知记录并发写入锁
 _HISTORY_LOCK = threading.RLock()
 # 通知渠道展示名
@@ -94,32 +98,73 @@ _PAGE_CSS = (
     ".srn-row{transition:background-color .15s ease,border-color .15s ease}"
     ".srn-row.srn-on{background:rgba(var(--v-theme-primary),0.06)!important;"
     "border-color:rgba(var(--v-theme-primary),0.55)!important}"
+    ".srn-primary{background:rgba(var(--v-theme-primary),0.16);color:rgb(var(--v-theme-primary))}"
+    ".srn-tip-bad{color:rgb(var(--v-theme-error))!important}"
+    ".srn-empty{text-align:center;padding:28px 0;font-size:14px;color:rgba(var(--v-theme-on-surface),0.55)}"
 )
 
 # 详情页多选删除的前端逻辑：插件页只能下发组件树，交互通过内联事件调用这里的全局对象
 _PAGE_JS = (
     "(function () {"
     "var sel = {};"
+    "function q(id) { return document.getElementById(id); }"
     "function ids() { var out = [], k; for (k in sel) { if (sel[k]) { out.push(k); } } return out; }"
     "function boxes() { return document.querySelectorAll('input.srn-cb[data-id]'); }"
+    "function rows() { return document.querySelectorAll('.srn-row[data-id]'); }"
+    "function label(btn, text) {"
+    "var t = btn ? btn.querySelector('.srn-txt') : null;"
+    "if (t) { t.textContent = text; }"
+    "}"
+    "function hint(text, bad) {"
+    "var tip = q('srn-tip');"
+    "if (!tip) { return; }"
+    "tip.textContent = text;"
+    "tip.className = bad ? 'srn-tip srn-tip-bad' : 'srn-tip';"
+    "}"
     "function markRow(el, on) {"
     "var row = el && el.closest ? el.closest('.srn-row') : null;"
     "if (row) { row.classList.toggle('srn-on', !!on); }"
     "}"
+    "function pad(n) { return (n < 10 ? '0' : '') + n; }"
+    "function fmt(ts) {"
+    "var d = new Date(ts * 1000);"
+    "return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate())"
+    "+ ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());"
+    "}"
+    "function restat() {"
+    "var list = rows(), total = list.length, ok = 0, latest = 0, i, ts, e;"
+    "for (i = 0; i < total; i++) {"
+    "if (list[i].getAttribute('data-status') === 'success') { ok++; }"
+    "ts = parseFloat(list[i].getAttribute('data-time')) || 0;"
+    "if (ts > latest) { latest = ts; }"
+    "}"
+    "e = q('srn-stat-total'); if (e) { e.textContent = String(total); }"
+    "e = q('srn-stat-success'); if (e) { e.textContent = String(ok); }"
+    "e = q('srn-stat-latest'); if (e) { e.textContent = total ? fmt(latest) : '暂无记录'; }"
+    "e = q('srn-empty'); if (e) { e.style.display = total ? 'none' : 'block'; }"
+    "var bar = document.querySelector('.srn-bar');"
+    "if (bar) { bar.style.display = total ? '' : 'none'; }"
+    "var tip = q('srn-tip');"
+    "if (tip) { tip.style.display = total ? '' : 'none'; }"
+    "}"
     "function sync() {"
     "var n = ids().length;"
-    "var cnt = document.getElementById('srn-count');"
+    "var cnt = q('srn-count');"
     "if (cnt) { cnt.textContent = n ? '已选 ' + n + ' 条' : '未选择'; }"
-    "var btn = document.getElementById('srn-delete');"
+    "var btn = q('srn-delete');"
     "if (btn) {"
     "btn.disabled = n === 0;"
     "btn.style.opacity = n ? '1' : '0.45';"
     "if (btn.getAttribute('data-armed') !== '1') {"
-    "var t = btn.querySelector('.srn-txt');"
-    "if (t) { t.textContent = n ? '删除选中 (' + n + ')' : '删除选中'; }"
+    "label(btn, n ? '删除选中 (' + n + ')' : '删除选中');"
     "}"
     "}"
-    "var all = document.getElementById('srn-all');"
+    "var push = q('srn-push');"
+    "if (push && push.getAttribute('data-busy') !== '1') {"
+    "push.disabled = n === 0;"
+    "push.style.opacity = n ? '1' : '0.45';"
+    "}"
+    "var all = q('srn-all');"
     "if (all) {"
     "var list = boxes(), total = list.length, picked = 0, i;"
     "for (i = 0; i < total; i++) { if (list[i].checked) { picked++; } }"
@@ -142,21 +187,41 @@ _PAGE_JS = (
     "}"
     "sync();"
     "}"
-    "function post(body, done) {"
+    "function post(path, body, done) {"
     "var api = window.MoviePilotAPI;"
-    "if (!api || typeof api.post !== 'function') { alert('接口未就绪，请刷新页面后重试'); return; }"
-    "api.post('plugin/SubscribeRuleNotifier/clear', body).then(function (r) {"
-    "if (r && r.success === false) { alert('删除失败：' + (r.message || '未知错误')); done(false, r); return; }"
-    "done(true, r);"
-    "}).catch(function (e) { console.error(e); alert('删除失败，请稍后重试'); });"
+    "if (!api || typeof api.post !== 'function') {"
+    "done(false, { message: '接口未就绪，请刷新页面后重试' });"
+    "return;"
+    "}"
+    "api.post('plugin/SubscribeRuleNotifier/' + path, body).then(function (r) {"
+    "if (r && r.success === false) { done(false, r); return; }"
+    "done(true, r || {});"
+    "}).catch(function (e) {"
+    "console.error(e);"
+    "done(false, { message: '请求失败，请稍后重试' });"
+    "});"
+    "}"
+    "function drop(list) {"
+    "var cards = rows(), i, k, card;"
+    "for (i = 0; i < cards.length; i++) {"
+    "card = cards[i];"
+    "for (k = 0; k < list.length; k++) {"
+    "if (card.getAttribute('data-id') === list[k]) {"
+    "if (card.parentNode) { card.parentNode.removeChild(card); }"
+    "break;"
+    "}"
+    "}"
+    "}"
+    "sel = {};"
+    "sync();"
+    "restat();"
     "}"
     "function del(btn) {"
     "var list = ids();"
     "if (!list.length) { return; }"
     "if (btn.getAttribute('data-armed') !== '1') {"
     "btn.setAttribute('data-armed', '1');"
-    "var t = btn.querySelector('.srn-txt');"
-    "if (t) { t.textContent = '确认删除 ' + list.length + ' 条？'; }"
+    "label(btn, '确认删除 ' + list.length + ' 条？');"
     "if (window.__srnDelTimer) { clearTimeout(window.__srnDelTimer); }"
     "window.__srnDelTimer = setTimeout(function () {"
     "btn.setAttribute('data-armed', '0'); sync();"
@@ -167,11 +232,20 @@ _PAGE_JS = (
     "btn.setAttribute('data-armed', '0');"
     "btn.disabled = true;"
     "btn.style.opacity = '0.6';"
-    "var lab = btn.querySelector('.srn-txt');"
-    "if (lab) { lab.textContent = '删除中…'; }"
-    "post({ ids: list }, function (ok) {"
-    "if (ok) { window.location.reload(); return; }"
-    "btn.disabled = false; sync();"
+    "label(btn, '删除中…');"
+    "post('clear', { ids: list }, function (ok, r) {"
+    "btn.disabled = false;"
+    "btn.style.opacity = '1';"
+    "label(btn, '删除选中');"
+    "if (!ok) {"
+    "sync();"
+    "hint('删除失败：' + ((r && r.message) || '未知错误'), true);"
+    "return;"
+    "}"
+    "drop(list);"
+    "hint('已删除 ' + (r.removed || list.length) + ' 条记录'"
+    "+ (r.dedupe_cleared ? '，同步清除 ' + r.dedupe_cleared + ' 条去重缓存' : '')"
+    "+ '，这些资源之后可以再次提醒');"
     "});"
     "}"
     "function clearAll(btn) {"
@@ -188,13 +262,44 @@ _PAGE_JS = (
     "btn.setAttribute('data-armed', '0');"
     "btn.disabled = true;"
     "btn.textContent = '清除中…';"
-    "post({ ids: [] }, function (ok) {"
-    "if (ok) { window.location.reload(); return; }"
-    "btn.disabled = false; btn.textContent = '全部清除';"
+    "post('clear', { ids: [] }, function (ok, r) {"
+    "btn.disabled = false;"
+    "btn.textContent = '全部清除';"
+    "if (!ok) {"
+    "hint('清除失败：' + ((r && r.message) || '未知错误'), true);"
+    "return;"
+    "}"
+    "var cards = rows(), i;"
+    "for (i = 0; i < cards.length; i++) {"
+    "if (cards[i].parentNode) { cards[i].parentNode.removeChild(cards[i]); }"
+    "}"
+    "sel = {};"
+    "sync();"
+    "restat();"
+    "hint('已清空全部通知记录与去重缓存');"
+    "});"
+    "}"
+    "function push(btn) {"
+    "var list = ids();"
+    "if (!list.length) { return; }"
+    "btn.setAttribute('data-busy', '1');"
+    "btn.disabled = true;"
+    "btn.style.opacity = '0.6';"
+    "label(btn, '推送中…');"
+    "post('push', { ids: list }, function (ok, r) {"
+    "btn.setAttribute('data-busy', '0');"
+    "btn.style.opacity = '1';"
+    "label(btn, '推送选中');"
+    "sync();"
+    "if (!ok) {"
+    "hint('推送失败：' + ((r && r.message) || '未知错误'), true);"
+    "return;"
+    "}"
+    "hint((r && r.message) || ('已推送 ' + list.length + ' 条'));"
     "});"
     "}"
     "sync();"
-    "return { toggle: toggle, all: all, del: del, clearAll: clearAll, sync: sync };"
+    "return { toggle: toggle, all: all, del: del, clearAll: clearAll, push: push, sync: sync };"
     "})()"
 )
 
@@ -265,7 +370,7 @@ class SubscribeRuleNotifier(_PluginBase):
     # 插件图标
     plugin_icon = "QQ_A.png"
     # 插件版本
-    plugin_version = "1.0.6"
+    plugin_version = "1.0.7"
     # 插件作者
     plugin_author = "BigRiceFrog"
     # 作者主页
@@ -482,7 +587,14 @@ class SubscribeRuleNotifier(_PluginBase):
                 "methods": ["POST"],
                 "auth": "bear",
                 "summary": "删除选中的通知记录并清除对应去重缓存",
-            }
+            },
+            {
+                "path": "/push",
+                "endpoint": self.re_push,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "把选中的通知记录按当前渠道再推送一次",
+            },
         ]
 
     def clear_cache(self, payload: Optional[Dict[str, Any]] = Body(default=None)) -> Dict[str, Any]:
@@ -599,10 +711,9 @@ class SubscribeRuleNotifier(_PluginBase):
         lines.append(f"> 同一资源 {self._dedupe_days} 天内不再提醒")
         return "\n".join(lines)
 
-    def _send_to_channels(self, title: str, text: str, image: Optional[str],
-                          poster: Optional[str], subscription: str, count: int,
-                          subscribe_key: str, resource_ids: List[str]) -> None:
-        """按选择的多渠道推送，并只写入一条详情页记录。"""
+    def _deliver(self, title: str, text: str, image: Optional[str],
+                 poster: Optional[str]) -> List[str]:
+        """按当前配置的渠道投递一条消息，返回错误描述列表（空表示全部成功）。"""
         selected = self._normalize_channels(self._channels)
         send_web = "web" in selected
         send_webhook = "wecom_bot" in selected
@@ -639,6 +750,14 @@ class SubscribeRuleNotifier(_PluginBase):
             except Exception as error:
                 errors.append(f"MP 通知中心: {error}")
                 logger.error(f"{self.LOG_TAG}写入 MP 通知中心失败：{error}")
+        return errors
+
+    def _send_to_channels(self, title: str, text: str, image: Optional[str],
+                          poster: Optional[str], subscription: str, count: int,
+                          subscribe_key: str, resource_ids: List[str]) -> None:
+        """按选择的多渠道推送，并只写入一条详情页记录。"""
+        selected = self._normalize_channels(self._channels)
+        errors = self._deliver(title, text, image, poster)
 
         status = "failed" if errors else "success"
         if status == "success":
@@ -654,6 +773,88 @@ class SubscribeRuleNotifier(_PluginBase):
             subscribe_key,
             resource_ids,
         )
+
+    def re_push(self, payload: Optional[Dict[str, Any]] = Body(default=None)) -> Dict[str, Any]:
+        """把选中的历史记录按当前渠道设置再推送一次。
+
+        只重发消息本身：不新增通知记录、不改动去重缓存。发送放后台线程执行，
+        12 秒内跑完就直接返回结果，否则返回「已提交」，避免页面长时间转圈。
+        """
+        raw_ids = payload.get("ids") if isinstance(payload, dict) else None
+        record_ids = [str(item) for item in raw_ids] if isinstance(raw_ids, (list, tuple)) else []
+        record_ids = [item for item in record_ids if item]
+        if not record_ids:
+            return {"success": False, "message": "请先勾选要推送的记录"}
+        if len(record_ids) > _MAX_REPUSH:
+            return {"success": False, "message": f"一次最多推送 {_MAX_REPUSH} 条记录"}
+
+        targets = set(record_ids)
+        records = [
+            item for item in self._ensure_history_ids()
+            if str(item.get("id") or "") in targets
+        ]
+        if not records:
+            return {"success": False, "message": "选中的记录已不存在，请刷新页面重试"}
+        channels = self._normalize_channels(self._channels)
+        if channels == ["wecom_bot"] and not self._wecom_webhook:
+            return {"success": False, "message": "已选「企微群机器人」但未填写 Webhook 地址"}
+
+        result: Dict[str, Any] = {}
+        done = threading.Event()
+
+        def worker() -> None:
+            try:
+                result.update(self._push_records(records))
+            except Exception as error:  # 后台线程里的异常不能抛回请求
+                result["error"] = str(error)
+            finally:
+                done.set()
+
+        threading.Thread(target=worker, daemon=True, name="SubscribeRuleNotifierPush").start()
+        if not done.wait(_REPUSH_WAIT):
+            logger.info(f"{self.LOG_TAG}重新推送 {len(records)} 条记录已转入后台发送")
+            return {
+                "success": True,
+                "pending": True,
+                "message": f"已提交 {len(records)} 条，正在后台推送",
+            }
+
+        if result.get("error"):
+            logger.error(f"{self.LOG_TAG}重新推送失败：{result['error']}")
+            return {"success": False, "message": str(result["error"])}
+
+        sent = int(result.get("sent") or 0)
+        failed = int(result.get("failed") or 0)
+        detail = "；".join(result.get("errors") or [])
+        if sent and not failed:
+            logger.info(f"{self.LOG_TAG}已重新推送 {sent} 条记录（{self._channel_labels(channels)}）")
+        elif failed:
+            logger.warning(f"{self.LOG_TAG}重新推送：{sent} 条成功，{failed} 条失败：{detail}")
+        if not sent:
+            return {"success": False, "sent": 0, "failed": failed,
+                    "message": (detail or "没有渠道接收这条消息")[:200]}
+        return {
+            "success": True,
+            "sent": sent,
+            "failed": failed,
+            "message": f"已推送 {sent} 条" + (f"，失败 {failed} 条：{detail}" if failed else ""),
+        }
+
+    def _push_records(self, records: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """逐条重新投递，返回成功条数与失败明细。"""
+        sent = 0
+        failed: List[str] = []
+        for item in records:
+            name = str(item.get("subscription") or "订阅")
+            text = str(item.get("text") or "")
+            poster = item.get("poster") if isinstance(item.get("poster"), str) else None
+            # 记录里只存了竖版海报，重推时同时用作图文封面
+            errors = self._deliver(f"订阅规则拦截 · {name}", text, poster, poster)
+            if errors:
+                failed.append(f"{name}（{'; '.join(errors)}）")
+            else:
+                sent += 1
+        return {"sent": sent, "failed": len(failed), "errors": failed}
 
     def _post(self, title: str, text: str, image: Optional[str],
               channel: Optional[NotificationChannel], save_history: bool) -> None:
@@ -891,6 +1092,9 @@ class SubscribeRuleNotifier(_PluginBase):
             rows.append({
                 "component": "VCard",
                 "props": {"variant": "flat", "rounded": "lg", "class": "mb-3 srn-row",
+                          "data-id": record_id,
+                          "data-status": "failed" if failed else "success",
+                          "data-time": str(item["time"]),
                           "style": {"border": "1px solid rgba(0, 0, 0, 0.08)"}},
                 "content": [{
                     "component": "VCardText",
@@ -944,35 +1148,41 @@ class SubscribeRuleNotifier(_PluginBase):
                 }],
             })
 
-        if not rows:
-            rows = [{
-                "component": "div",
-                "props": {"class": "text-center text-medium-emphasis py-8"},
-                "text": "暂无通知记录",
-            }]
+        # 空态由工具条区块里的占位提示负责，这里不再插入占位行
 
-        # 有记录才显示多选工具条，避免空列表下出现无用按钮
-        toolbar_blocks: List[Dict[str, Any]] = []
-        if history:
-            toolbar_blocks = [{
+        # 工具条与空态始终下发，删除后由脚本直接改 DOM，避免整页刷新
+        hide = ' style="display:none"'
+        show = ' style="display:block"'
+        bar_style = "" if history else hide
+        tip_style = "" if history else hide
+        empty_style = hide if history else show
+        toolbar_blocks: List[Dict[str, Any]] = [
+            {
                 "component": "div",
                 "html": (
                     f"<style>{_PAGE_CSS}</style>"
-                    '<div class="srn-bar">'
+                    f'<div class="srn-bar"{bar_style}>'
                     '<label class="srn-all">'
                     '<input type="checkbox" id="srn-all" class="srn-cb" onclick="__srn.all(this)">'
                     "<span>全选</span></label>"
                     '<span class="srn-count" id="srn-count">未选择</span>'
                     '<span class="srn-gap"></span>'
+                    '<button type="button" id="srn-push" class="srn-btn srn-primary" disabled '
+                    'onclick="__srn.push(this)"><span class="srn-txt">推送选中</span></button>'
                     '<button type="button" id="srn-delete" class="srn-btn srn-danger" disabled '
                     'onclick="__srn.del(this)"><span class="srn-txt">删除选中</span></button>'
-                    '<button type="button" class="srn-btn srn-ghost" onclick="__srn.clearAll(this)">'
-                    "全部清除</button>"
+                    '<button type="button" id="srn-clear" class="srn-btn srn-ghost" '
+                    'onclick="__srn.clearAll(this)">全部清除</button>'
                     "</div>"
-                    '<div class="srn-tip">勾选记录后点「删除选中」：记录被删除，同时清除这些资源在去重缓存中的记录，'
-                    "之后同一资源可以再次提醒。「全部清除」才会清空全部记录与缓存。</div>"
+                    f'<div class="srn-tip" id="srn-tip"{tip_style}>'
+                    "勾选记录后可点「推送选中」把这条消息按当前渠道再发一次（用来测 Webhook）；"
+                    "「删除选中」只删勾选的记录并清除对应去重缓存，这些资源之后可以再次提醒；"
+                    "「全部清除」才会清空全部记录与缓存。</div>"
+                    f'<div class="srn-empty" id="srn-empty"{empty_style}>'
+                    "暂无通知记录</div>"
                 ),
-            }]
+            }
+        ]
 
         # 插件页只能下发组件树，交互逻辑靠这段脚本挂到全局对象上：
         # 用一个加载失败的占位图触发 onerror，页面渲染完成即执行一次
@@ -1015,7 +1225,8 @@ class SubscribeRuleNotifier(_PluginBase):
                                                                        "style": {"fontSize": "12px"}},
                                                              "text": "通知总数"},
                                                             {"component": "div",
-                                                             "props": {"style": {"fontSize": "20px",
+                                                             "props": {"id": "srn-stat-total",
+                                                                       "style": {"fontSize": "20px",
                                                                                  "fontWeight": "500"}},
                                                              "text": str(total)},
                                                         ],
@@ -1029,7 +1240,8 @@ class SubscribeRuleNotifier(_PluginBase):
                                                                        "style": {"fontSize": "12px"}},
                                                              "text": "发送成功"},
                                                             {"component": "div",
-                                                             "props": {"style": {"fontSize": "20px",
+                                                             "props": {"id": "srn-stat-success",
+                                                                       "style": {"fontSize": "20px",
                                                                                  "fontWeight": "500"}},
                                                              "text": str(success)},
                                                         ],
@@ -1043,7 +1255,8 @@ class SubscribeRuleNotifier(_PluginBase):
                                                                        "style": {"fontSize": "12px"}},
                                                              "text": "最近推送"},
                                                             {"component": "div",
-                                                             "props": {"style": {"fontSize": "14px",
+                                                             "props": {"id": "srn-stat-latest",
+                                                                       "style": {"fontSize": "14px",
                                                                                  "fontWeight": "500"}},
                                                              "text": latest},
                                                         ],
