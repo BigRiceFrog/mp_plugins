@@ -1,0 +1,45 @@
+
+.month-card[data-v-a3e430fc] {
+  overflow: hidden;
+}
+.month-header[data-v-a3e430fc] {
+  cursor: pointer;
+  user-select: none;
+}
+.poster-slot[data-v-a3e430fc] {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 2 / 3;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.04);
+}
+.poster-image[data-v-a3e430fc] {
+  width: 100%;
+  height: 100%;
+}
+.poster-badge[data-v-a3e430fc] {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+}
+.title-line[data-v-a3e430fc] {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.25;
+}
+.star-row[data-v-a3e430fc] {
+  gap: 1px;
+}
+.star-icon[data-v-a3e430fc] {
+  cursor: pointer;
+  transition: transform 0.12s ease;
+}
+.star-icon[data-v-a3e430fc]:hover {
+  transform: scale(1.16);
+}
+.star-disabled[data-v-a3e430fc] {
+  pointer-events: none;
+  opacity: 0.5;
+}

@@ -1,4 +1,18 @@
 {
+  "DouBanWatchLog": {
+    "name": "豆瓣观影记录同步",
+    "description": "媒体服务器看完才同步豆瓣：Emby 走「已标记为已播放」，Jellyfin 走播放进度阈值（默认 80%），剧集第一集写「在看」、最后一集写「看过」，避免点开即标看过。插件页按月归档在看/看过记录，点星即可打分并同步到豆瓣，已打分条目保留可随时改分。",
+    "labels": "豆瓣,观影记录,在看,看过,打分,评分,Emby,Jellyfin,Webhook,档案",
+    "version": "1.0.0",
+    "icon": "douban.png",
+    "author": "honue, BigRiceFrog",
+    "level": 1,
+    "system_version": ">=3.2.3,<4",
+    "plugin_readme": "https://raw.githubusercontent.com/BigRiceFrog/mp_plugins/main/plugins.v3/doubanwatchlog/README.md",
+    "history": {
+      "v1.0.0": "首个版本：Emby 以「已标记为已播放」判定、Jellyfin 以播放进度阈值判定，仅在看完时同步豆瓣，剧集首集记「在看」、末集记「看过」；作为 Vue 插件提供按月折叠的档案页，支持在看/看过混排、胶囊标记、点星打分（1–5 星）并回写豆瓣，打分后记录保留可改分。"
+    }
+  },
   "SubscribeRuleNotifier": {
     "name": "订阅规则拦截提醒",
     "description": "订阅搜索找到匹配资源、但被过滤规则或订阅筛选条件拦截未下载时，通过 QQ / 企业微信应用 / 企微群机器人 Webhook / MP 通知中心提醒；Webhook 可在设置里填地址，不校验出口 IP；详情页可查看推送记录，支持勾选多条删除并同步清除对应去重缓存，也可把选中记录一键重推用于测试渠道。",

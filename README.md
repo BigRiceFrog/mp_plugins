@@ -10,7 +10,7 @@
 
 - `plugins/`（V1 目录）：当前含 `limitkbfix`、`removelinkjellyfinfix` 两个插件（`downloadertraffic` 仅在 V2 提供）；对应市场清单 `package.json`。
 - `plugins.v2/`（V2 目录）：含 `limitkbfix`、`removelinkjellyfinfix`、`downloadertraffic` 三个插件；对应市场清单 `package.v2.json`。
-- `plugins.v3/`（V3 目录）：含 `subscriberulenotifier`（订阅规则拦截提醒，仅 V3，依赖 V3 订阅活动接口）；对应市场清单 `package.v3.json`。
+- `plugins.v3/`（V3 目录）：含 `subscriberulenotifier`（订阅规则拦截提醒，仅 V3，依赖 V3 订阅活动接口）、`doubanwatchlog`（豆瓣观影记录同步，Vue 联邦组件页面）；对应市场清单 `package.v3.json`。
 
 > **重要**：`limitkbfix`、`removelinkjellyfinfix` 在两套目录中是**逐字节相同的副本**，修改其一时必须同步另一份，否则 V1 环境会加载到旧代码。详见下文「通用注意事项」。
 
@@ -18,6 +18,7 @@
 
 | 插件 | 版本 | 说明 | 标签 |
 | --- | --- | --- | --- |
+| 豆瓣观影记录同步 | v1.0.0 | 媒体服务器看完才同步豆瓣（Emby 走「已标记为已播放」、Jellyfin 走播放进度阈值），剧集首集记在看、末集记看过；插件页按月归档在看/看过，点星打分即回写豆瓣 | 豆瓣,观影记录,在看,看过,打分,评分,Emby,Jellyfin,Webhook,档案 |
 | 订阅规则拦截提醒 | v1.0.7 | 订阅搜索有资源但未命中下载规则时汇总提醒（仅 V3），横版背景图 + Markdown 列表，支持 QQ/企业微信应用/企微群机器人 Webhook/MP 通知中心；详情页可勾选多条记录删除并同步清除对应去重缓存、也可一键重推用于测试渠道 | 订阅,通知,QQ,企业微信,群机器人,Webhook,MP通知中心,过滤规则 |
 | 清理媒体文件（Jellyfin修复版） | v2.17.2 | 修复 Jellyfin 删除媒体目录时硬链接未同步清理，并新增对账扫描兜底文件系统事件丢失（配置页可一键立即执行） | 文件整理,媒体库,Jellyfin,硬链接 |
 | 自动限速（KB单位修复版） | v1.1.6 | 修复 qBittorrent 限速单位错误，qB 与 Transmission 统一以 KB 为单位 | 下载器,限速,qBittorrent,Transmission,PT |
@@ -35,6 +36,18 @@
 仓库默认分支为 `main`，MoviePilot 仅读取 `main` 分支。
 
 ## 插件说明
+
+### 豆瓣观影记录同步 v1.0.0（仅 V3）
+
+Fork 自 [honue/MoviePilot-Plugins](https://github.com/honue/MoviePilot-Plugins) 的 `DouBanWatching`（豆瓣书影音档案），豆瓣接口调用方式保持一致，改动了判定规则、打分入口与插件页形态。
+
+**触发规则**：Emby 以「用户 → 已标记为已播放」事件判定，Jellyfin 以播放停止时进度 ≥ 阈值（默认 80%）判定；电影完结写「看过」，剧集第 1 集写「在看」、最后一集写「看过」，开始播放只记日志不写豆瓣，避免点开即标看过。Jellyfin 侧必须勾选 `PlaybackStop`、`Send All Properties` 并留空 Template，Content-Type 填 `application/json`（带 Tab 会导致请求发不出去）。
+
+**插件页**：按月折叠归档，当前月默认展开，底部按月翻页；「在看」「看过」混排、海报左上角胶囊区分；点海报下方星星即打分（1–5 星），走豆瓣 `POST /j/subject/{id}/interest`，打分后记录保留在归档里可随时改分。
+
+**配置**：启用插件、仅自己可见、第一集标记为在看、Jellyfin 看完进度阈值、媒体库用户名（`，`分隔）、媒体路径排除关键词、豆瓣 cookie（留空则从 CookieCloud 取）、大屏/小屏看板月份数与每月上限。
+
+**注意**：豆瓣无公开 API，评分与标记依赖网页接口 + cookie，建议只在一台设备上用 CookieCloud 同步；安装/更新后需重启 MoviePilot 才会注册 Vue 页面。
 
 ### 订阅规则拦截提醒 v1.0.7（仅 V3）
 
