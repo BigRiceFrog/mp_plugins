@@ -10,8 +10,13 @@
 在一轮订阅搜索结束时读取这份结果并汇总提醒，不重复执行过滤，也不改动搜索链路。
 """
 
+import base64
+import hashlib
+import json
 import threading
 import time
+import urllib.error
+import urllib.request
 import uuid
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
@@ -52,6 +57,7 @@ _HISTORY_LOCK = threading.RLock()
 _CHANNEL_LABELS = {
     "qq": "QQ",
     "wechat": "企业微信",
+    "wecom_bot": "企微群机器人",
     "web": "MP 通知中心",
     "all": "所有已启用渠道",
 }
@@ -61,6 +67,9 @@ _REASON_SHORT = {
     REASON_SCOPE: "洗版",
     REASON_FILTER_FALLBACK: "筛选",
 }
+
+# 请求企微群机器人与下载封面图时使用的 UA
+_UA = "Mozilla/5.0 (compatible; MoviePilot-SubscribeRuleNotifier/1.0)"
 
 # 详情页多选删除用的样式：颜色统一取 Vuetify 主题变量，自动跟随深浅色模式
 _PAGE_CSS = (
@@ -252,11 +261,11 @@ class SubscribeRuleNotifier(_PluginBase):
     # 插件名称
     plugin_name = "订阅规则拦截提醒"
     # 插件描述
-    plugin_desc = "订阅搜索找到匹配资源、但被过滤规则拦截未下载时，通过 QQ、企业微信或 MP 通知中心提醒；插件详情页可查看推送记录，同一资源不会反复打扰。"
+    plugin_desc = "订阅搜索找到匹配资源、但被过滤规则拦截未下载时，通过 QQ、企业微信（应用/群机器人 Webhook）或 MP 通知中心提醒；插件详情页可查看推送记录，同一资源不会反复打扰。"
     # 插件图标
     plugin_icon = "QQ_A.png"
     # 插件版本
-    plugin_version = "1.0.5"
+    plugin_version = "1.0.6"
     # 插件作者
     plugin_author = "BigRiceFrog"
     # 作者主页
@@ -272,8 +281,10 @@ class SubscribeRuleNotifier(_PluginBase):
 
     # 私有属性
     _enabled = False
-    # 通知渠道：qq=QQ，wechat=企业微信，web=MP 通知中心，all=所有已启用渠道
+    # 通知渠道：qq=QQ，wechat=企业微信应用，wecom_bot=企微群机器人，web=MP 通知中心，all=所有已启用渠道
     _channels: List[str] = ["qq"]
+    # 企业微信群机器人 Webhook 地址
+    _wecom_webhook = ""
     # 仅在本轮没有任何资源通过规则时提醒
     _only_when_none_passed = True
     # 需要提醒的拦截原因：rule=优先级过滤规则，filter=订阅筛选条件，best_version=洗版/升级范围
@@ -291,8 +302,9 @@ class SubscribeRuleNotifier(_PluginBase):
             channels = config.get("channels")
             if not isinstance(channels, list) or not channels:
                 legacy = config.get("channel")
-                channels = [legacy] if legacy in ("qq", "wechat", "all") else ["qq"]
+                channels = [legacy] if legacy in ("qq", "wechat", "wecom_bot", "all") else ["qq"]
             self._channels = self._normalize_channels(channels)
+            self._wecom_webhook = str(config.get("wecom_webhook") or "").strip()
             self._only_when_none_passed = bool(config.get("only_when_none_passed", True))
             scope = config.get("notify_scope")
             self._notify_scope = list(scope) if isinstance(scope, list) and scope else ["rule", "filter"]
@@ -302,6 +314,7 @@ class SubscribeRuleNotifier(_PluginBase):
             self.update_config({
                 "enabled": self._enabled,
                 "channels": self._channels,
+                "wecom_webhook": self._wecom_webhook,
                 "only_when_none_passed": self._only_when_none_passed,
                 "notify_scope": self._notify_scope,
                 "dedupe_days": str(self._dedupe_days),
@@ -322,6 +335,8 @@ class SubscribeRuleNotifier(_PluginBase):
                 f"{self.LOG_TAG}已启用，渠道：{self._channel_labels(self._channels)}，"
                 f"提醒原因：{self._notify_scope}，同一资源去重：{self._dedupe_days} 天"
             )
+            if "wecom_bot" in self._channels and not self._wecom_webhook:
+                logger.warning(f"{self.LOG_TAG}已选择「企微群机器人」但未填写 Webhook 地址，该渠道会被跳过")
 
     def get_state(self) -> bool:
         return self._enabled
@@ -590,6 +605,7 @@ class SubscribeRuleNotifier(_PluginBase):
         """按选择的多渠道推送，并只写入一条详情页记录。"""
         selected = self._normalize_channels(self._channels)
         send_web = "web" in selected
+        send_webhook = "wecom_bot" in selected
         if "all" in selected:
             external_channels: List[Optional[NotificationChannel]] = [None]
         else:
@@ -599,10 +615,16 @@ class SubscribeRuleNotifier(_PluginBase):
                     ("wechat", NotificationChannel.Wechat),
                 ) if flag in selected
             ]
-        if not send_web and not external_channels:
+        if not send_web and not send_webhook and not external_channels:
             external_channels = [NotificationChannel.QQ]
 
         errors: List[str] = []
+        if send_webhook:
+            try:
+                self._send_wecom_webhook(title, text, image or poster)
+            except Exception as error:
+                errors.append(f"{_CHANNEL_LABELS['wecom_bot']}: {error}")
+                logger.error(f"{self.LOG_TAG}通过 {_CHANNEL_LABELS['wecom_bot']} 发送提醒失败：{error}")
         # 只有显式选择「MP 通知中心」时才写入站内通知历史
         for external_channel in external_channels:
             try:
@@ -646,6 +668,80 @@ class SubscribeRuleNotifier(_PluginBase):
         if isinstance(image, str) and image.startswith(("http://", "https://")):
             kwargs["image"] = image
         self.post_message(**kwargs)
+
+    def _send_wecom_webhook(self, title: str, text: str, image: Optional[str]) -> None:
+        """通过企业微信群机器人 Webhook 推送 Markdown 消息。
+
+        群机器人只校验 Webhook 地址里的 key，不校验出口 IP，动态公网 IP 也能直接用，
+        也不需要配置企业微信应用。正文上限 4096 字节，超出按字节截断；封面图另发一条
+        图片消息，失败只记日志，不影响文字提醒。
+        """
+        webhook = (self._wecom_webhook or "").strip()
+        if not webhook.startswith(("http://", "https://")):
+            raise ValueError("未在插件设置中填写企微群机器人 Webhook 地址")
+        content = self._clip_bytes(f"**{title}**\n{text}", 4000)
+        self._wecom_post(webhook, {"msgtype": "markdown", "markdown": {"content": content}})
+        if isinstance(image, str) and image.startswith(("http://", "https://")):
+            try:
+                self._send_wecom_image(webhook, image)
+            except Exception as error:
+                logger.warning(f"{self.LOG_TAG}企微群机器人封面图发送失败（文字提醒已送达）：{error}")
+
+    @staticmethod
+    def _clip_bytes(text: str, limit: int) -> str:
+        """按 UTF-8 字节数截断，避免中文把企微 4096 字节上限撑爆。"""
+        raw = text.encode("utf-8")
+        if len(raw) <= limit:
+            return text
+        return raw[:limit].decode("utf-8", "ignore").rstrip() + "…"
+
+    def _send_wecom_image(self, webhook: str, image: str) -> None:
+        """下载封面图后以 base64 图片消息补发，超过 2MB 或不是图片则跳过。"""
+        request = urllib.request.Request(image, headers={"User-Agent": _UA})
+        with urllib.request.urlopen(request, timeout=20) as response:
+            content_type = (response.headers.get("Content-Type") or "").lower()
+            raw = response.read()
+        if not raw:
+            return
+        if content_type and not content_type.startswith("image/"):
+            logger.info(f"{self.LOG_TAG}封面图类型为 {content_type}，跳过图片消息")
+            return
+        if len(raw) > 2 * 1024 * 1024:
+            logger.info(f"{self.LOG_TAG}封面图 {len(raw) // 1024}KB 超过企微 2MB 限制，跳过图片消息")
+            return
+        self._wecom_post(webhook, {
+            "msgtype": "image",
+            "image": {
+                "base64": base64.b64encode(raw).decode("ascii"),
+                "md5": hashlib.md5(raw).hexdigest(),
+            },
+        })
+
+    @staticmethod
+    def _wecom_post(webhook: str, payload: Dict[str, Any]) -> None:
+        """POST JSON 到群机器人，errcode 非 0 视为失败。只用标准库，不引入额外依赖。"""
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        request = urllib.request.Request(
+            webhook, data=body, method="POST",
+            headers={
+                "Content-Type": "application/json; charset=utf-8",
+                "User-Agent": _UA,
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=15) as response:
+                raw = response.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as error:
+            raise RuntimeError(f"HTTP {error.code} {error.reason}") from error
+        except urllib.error.URLError as error:
+            raise RuntimeError(f"网络异常：{error.reason}") from error
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            raise RuntimeError("返回内容不是 JSON，请确认 Webhook 地址是否正确") from None
+        if isinstance(data, dict) and data.get("errcode"):
+            detail = f"{data.get('errcode')} {data.get('errmsg') or ''}".strip()
+            raise RuntimeError(f"企微返回错误 {detail}")
 
     def _history_ttl(self) -> int:
         """详情页通知记录的有效期（秒）。"""
@@ -1027,15 +1123,41 @@ class SubscribeRuleNotifier(_PluginBase):
                                             "chips": True,
                                             "model": "channels",
                                             "label": "通知渠道（可多选）",
-                                            "hint": "QQ、企业微信走外部推送；MP 通知中心写入站内通知历史；"
-                                                    "选择「所有已启用渠道」时向所有已配置的外部渠道推送",
+                                            "hint": "QQ、企业微信应用、企微群机器人、MP 通知中心；"
+                                                    "「企微群机器人」需要在下方填写 Webhook 地址",
                                             "persistent-hint": True,
                                             "items": [
                                                 {"title": "QQ", "value": "qq"},
-                                                {"title": "企业微信", "value": "wechat"},
+                                                {"title": "企业微信应用", "value": "wechat"},
+                                                {"title": "企微群机器人（Webhook）", "value": "wecom_bot"},
                                                 {"title": "MP 通知中心", "value": "web"},
                                                 {"title": "所有已启用渠道", "value": "all"},
                                             ],
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    },
+                    {
+                        "component": "VRow",
+                        "content": [
+                            {
+                                "component": "VCol",
+                                "props": {"cols": 12},
+                                "content": [
+                                    {
+                                        "component": "VTextField",
+                                        "props": {
+                                            "model": "wecom_webhook",
+                                            "label": "企微群机器人 Webhook 地址",
+                                            "placeholder": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxxxxxxx",
+                                            "clearable": True,
+                                            "prepend-inner-icon": "mdi-link-variant",
+                                            "hint": "企业微信群 → 右上角设置 → 群机器人 → 添加机器人 → 复制 Webhook 地址。"
+                                                    "群机器人不校验出口 IP，动态公网 IP 也能直接推送；"
+                                                    "该渠道不包含在「所有已启用渠道」里，需要单独勾选",
+                                            "persistent-hint": True,
                                         },
                                     }
                                 ],
@@ -1143,6 +1265,7 @@ class SubscribeRuleNotifier(_PluginBase):
         ], {
             "enabled": False,
             "channels": ["qq"],
+            "wecom_webhook": "",
             "only_when_none_passed": True,
             "notify_scope": ["rule", "filter"],
             "dedupe_days": "30",
