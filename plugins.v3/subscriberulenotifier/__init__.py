@@ -48,9 +48,16 @@ _MAX_HISTORY = 300
 _HISTORY_LOCK = threading.RLock()
 # 通知渠道展示名
 _CHANNEL_LABELS = {
+    "qq": "QQ",
     "wechat": "企业微信",
     "web": "MP 通知中心",
     "all": "所有已启用渠道",
+}
+# 拦截原因的短标签：手机端窄屏下，逐条附带完整原因会把条目挤成多行
+_REASON_SHORT = {
+    REASON_RULE: "优先级",
+    REASON_SCOPE: "洗版",
+    REASON_FILTER_FALLBACK: "筛选",
 }
 
 
@@ -105,11 +112,11 @@ class SubscribeRuleNotifier(_PluginBase):
     # 插件名称
     plugin_name = "订阅规则拦截提醒"
     # 插件描述
-    plugin_desc = "订阅搜索找到匹配资源、但被过滤规则拦截未下载时，通过企业微信或 MP 通知中心提醒；插件详情页可查看推送记录，同一资源不会反复打扰。"
+    plugin_desc = "订阅搜索找到匹配资源、但被过滤规则拦截未下载时，通过 QQ、企业微信或 MP 通知中心提醒；插件详情页可查看推送记录，同一资源不会反复打扰。"
     # 插件图标
-    plugin_icon = "Wecom_A.png"
+    plugin_icon = "QQ_A.png"
     # 插件版本
-    plugin_version = "1.0.3"
+    plugin_version = "1.0.4"
     # 插件作者
     plugin_author = "BigRiceFrog"
     # 作者主页
@@ -125,8 +132,8 @@ class SubscribeRuleNotifier(_PluginBase):
 
     # 私有属性
     _enabled = False
-    # 通知渠道：wechat=企业微信，web=MP 通知中心，all=所有已启用渠道
-    _channels: List[str] = ["wechat"]
+    # 通知渠道：qq=QQ，wechat=企业微信，web=MP 通知中心，all=所有已启用渠道
+    _channels: List[str] = ["qq"]
     # 仅在本轮没有任何资源通过规则时提醒
     _only_when_none_passed = True
     # 需要提醒的拦截原因：rule=优先级过滤规则，filter=订阅筛选条件，best_version=洗版/升级范围
@@ -144,7 +151,7 @@ class SubscribeRuleNotifier(_PluginBase):
             channels = config.get("channels")
             if not isinstance(channels, list) or not channels:
                 legacy = config.get("channel")
-                channels = [legacy] if legacy in ("wechat", "all") else ["wechat"]
+                channels = [legacy] if legacy in ("qq", "wechat", "all") else ["qq"]
             self._channels = self._normalize_channels(channels)
             self._only_when_none_passed = bool(config.get("only_when_none_passed", True))
             scope = config.get("notify_scope")
@@ -207,7 +214,7 @@ class SubscribeRuleNotifier(_PluginBase):
         """去重并只保留受支持的渠道值。"""
         allowed = set(_CHANNEL_LABELS)
         result = [str(item) for item in channels if str(item) in allowed]
-        return result or ["wechat"]
+        return result or ["qq"]
 
     @staticmethod
     def _channel_labels(channels: List[str]) -> str:
@@ -345,20 +352,13 @@ class SubscribeRuleNotifier(_PluginBase):
         # 图片使用横版背景图（无背景图回退海报），避免竖版海报在图文卡片中被裁切
         image = getattr(subscribe, "backdrop", None) or poster
 
-        lines = [f"《{name}》本轮搜索已找到匹配资源，但未命中下载规则，未自动下载："]
-        for item in items[: self._max_items]:
-            site = f"【{item['site']}】" if item["site"] else ""
-            lines.append(f"· {site}{item['title']}（{item['reason']}）")
-        if len(items) > self._max_items:
-            lines.append(f"· 另有 {len(items) - self._max_items} 个资源未列出")
-        lines.append("")
-        lines.append(f"同一资源 {self._dedupe_days} 天内不会重复提醒。")
+        text = self._format_body(items)
 
         threading.Thread(
             target=self._send_to_channels,
             args=(
-                f"【订阅规则拦截】{name}",
-                "\n".join(lines),
+                f"订阅规则拦截 · {name}",
+                text,
                 image,
                 poster,
                 name,
@@ -368,6 +368,36 @@ class SubscribeRuleNotifier(_PluginBase):
             name="SubscribeRuleNotifier",
         ).start()
 
+    def _format_body(self, items: List[Dict[str, Any]]) -> str:
+        """拼装正文：原生无序列表 + 引用块，QQ 与企业微信的 Markdown 均能正常渲染。
+
+        条目只保留「站点｜标题」，全部原因相同时合并成一行引用，
+        避免手机端窄屏下每行都挂一段重复的长括号而被挤成多行。
+        """
+        total = len(items)
+        shown = items[: self._max_items]
+        reasons = {str(item.get("reason") or "") for item in shown}
+        # 原因唯一且无截断时才合并，避免引用块与实际列出的条目对不上
+        merged_reason = reasons.pop() if len(reasons) == 1 and total == len(shown) else ""
+
+        lines = [f"本轮找到 {total} 个匹配资源，均未命中下载规则：", ""]
+        for item in shown:
+            site = str(item.get("site") or "").strip()
+            title = str(item.get("title") or "").strip()
+            line = f"- {site}｜{title}" if site else f"- {title}"
+            if not merged_reason:
+                reason = str(item.get("reason") or "")
+                line += f"〔{_REASON_SHORT.get(reason, reason)}〕"
+            lines.append(line)
+        if total > len(shown):
+            lines.append(f"- 另有 {total - len(shown)} 个资源未列出")
+
+        lines.append("")
+        if merged_reason:
+            lines.append(f"> 拦截原因：{merged_reason}")
+        lines.append(f"> 同一资源 {self._dedupe_days} 天内不再提醒")
+        return "\n".join(lines)
+
     def _send_to_channels(self, title: str, text: str, image: Optional[str],
                           poster: Optional[str], subscription: str, count: int) -> None:
         """按选择的多渠道推送，并只写入一条详情页记录。"""
@@ -376,11 +406,14 @@ class SubscribeRuleNotifier(_PluginBase):
         if "all" in selected:
             external_channels: List[Optional[NotificationChannel]] = [None]
         else:
-            external_channels = (
-                [NotificationChannel.Wechat] if "wechat" in selected else []
-            )
+            external_channels = [
+                channel for flag, channel in (
+                    ("qq", NotificationChannel.QQ),
+                    ("wechat", NotificationChannel.Wechat),
+                ) if flag in selected
+            ]
         if not send_web and not external_channels:
-            external_channels = [NotificationChannel.Wechat]
+            external_channels = [NotificationChannel.QQ]
 
         errors: List[str] = []
         # 只有显式选择「MP 通知中心」时才写入站内通知历史
@@ -789,10 +822,11 @@ class SubscribeRuleNotifier(_PluginBase):
                                             "chips": True,
                                             "model": "channels",
                                             "label": "通知渠道（可多选）",
-                                            "hint": "企业微信走外部推送；MP 通知中心写入站内通知历史；"
+                                            "hint": "QQ、企业微信走外部推送；MP 通知中心写入站内通知历史；"
                                                     "选择「所有已启用渠道」时向所有已配置的外部渠道推送",
                                             "persistent-hint": True,
                                             "items": [
+                                                {"title": "QQ", "value": "qq"},
                                                 {"title": "企业微信", "value": "wechat"},
                                                 {"title": "MP 通知中心", "value": "web"},
                                                 {"title": "所有已启用渠道", "value": "all"},
@@ -903,7 +937,7 @@ class SubscribeRuleNotifier(_PluginBase):
             }
         ], {
             "enabled": False,
-            "channels": ["wechat"],
+            "channels": ["qq"],
             "only_when_none_passed": True,
             "notify_scope": ["rule", "filter"],
             "dedupe_days": "30",
