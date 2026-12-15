@@ -18,10 +18,12 @@ from app.log import logger
 
 lock = threading.Lock()
 
-# 视为“开始播放”的事件，仅记录日志，不写豆瓣
+# 视为“开始播放”的事件，剧集第 2 集起“起播即在看”
 PLAY_START = {"playback.start", "media.play", "PlaybackStart"}
 # 视为“播放停止”的事件，Jellyfin 靠它算进度
 PLAY_STOP = {"playback.stop", "PlaybackStop"}
+# 进度类事件：Jellyfin 的 PlaybackProgress、Emby 的暂停/继续
+PLAY_PROGRESS = {"playback.progress", "PlaybackProgress", "playback.pause", "playback.unpause"}
 # 视为“已标记为已播放”的事件，Emby 勾选该通知后下发
 MARK_PLAYED = {"item.markplayed", "media.scrobble"}
 # 档案记录结构版本：v1 无 status/rating，v2 起统一记录状态与评分
@@ -34,11 +36,11 @@ class DouBanWatchLog(_PluginBase):
     # 插件名称
     plugin_name = "豆瓣观影记录同步"
     # 插件描述
-    plugin_desc = "看完才同步豆瓣：Emby 走「标记为已播放」，Jellyfin 走播放进度阈值，避免点开即标看过；第一集记「在看」、最后一集记「看过」。插件页按月归档在看/看过，点星即打分回豆瓣。"
+    plugin_desc = "按进度同步豆瓣：剧集第 1 集达到阈值、第 2 集起起播记「在看」，最后一集达到阈值记「看过」；电影起播即记「在看」，达到阈值记「看过」。已看过的条目二刷不降级。插件页按月归档，支持点星打分与手动标记看过。"
     # 插件图标
     plugin_icon = "douban.png"
     # 插件版本
-    plugin_version = "1.0.0"
+    plugin_version = "1.0.1"
     # 插件作者
     plugin_author = "honue, BigRiceFrog"
     # 作者主页
@@ -97,10 +99,11 @@ class DouBanWatchLog(_PluginBase):
     @eventmanager.register(EventType.WebhookMessage)
     def sync_log(self, event: Event):
         """
-        只有「真正看完」才同步豆瓣，开始播放只记日志。
+        按播放事件同步豆瓣状态：
 
-        - Emby：用户在 Emby 勾选「标记为已播放」，下发 item.markplayed
-        - Jellyfin：PlaybackStop 且播放进度达到阈值，或手动标记已播放
+        - 剧集：第 1 集进度达到阈值记「在看」；第 2 集起起播即记「在看」；最后一集达到阈值记「看过」
+        - 电影：起播即记「在看」，达到阈值或标记已播放记「看过」
+        - 已经「看过」的条目继续观看（二刷三刷）不再降级为「在看」
         """
         event_info: WebhookEventInfo = event.event_data
         if not event_info:
@@ -111,36 +114,167 @@ class DouBanWatchLog(_PluginBase):
             return
 
         event_name = event_info.event or ""
-
-        if event_name in PLAY_START:
-            logger.info(f"开始播放 {event_info.item_name}，看完后再同步豆瓣")
-            return
-
-        if not self._is_finished(event_info):
-            # 播放停止但进度不足时留一行痕迹，方便确认阈值是否生效
-            if event_name in PLAY_STOP or event_name == "UserDataSaved":
-                logger.info(
-                    f"跳过 {event_info.item_name}：{self._finish_reason(event_info)}，"
-                    f"未达到看完阈值 {int(self._threshold)}%"
-                )
-            return
-
-        path = event_info.item_path
         processed_items: Dict = self.get_data('data') or {}
         self._wait_process: Dict = self.get_data('wait') or {}
 
-        logger.info(" ")
-        logger.info(f"已看完 {event_info.item_name}（{self._finish_reason(event_info)}）")
-
-        exclude_result = self.exclude_keyword(path=path, keywords=self._exclude)
+        exclude_result = self.exclude_keyword(path=event_info.item_path, keywords=self._exclude)
         if not exclude_result.get("ret", False):
             logger.info(exclude_result.get("message", ""))
             return
 
+        if event_name in PLAY_START:
+            self._handle_play_start(event_info, processed_items)
+            return
+
+        if self._is_finished(event_info):
+            logger.info(" ")
+            logger.info(f"已看完 {event_info.item_name}（{self._finish_reason(event_info)}）")
+            if event_info.item_type == "TV":
+                self._process_tv_show(event_info, processed_items)
+            elif event_info.item_type == "MOV":
+                self._process_movie(event_info, processed_items)
+            return
+
+        # 未看完的播放事件：带进度（或剧集起播）时按「在看」规则处理
+        if event_name in PLAY_STOP or event_name in PLAY_PROGRESS or event_info.percentage is not None:
+            self._handle_in_progress(event_info, processed_items)
+            if event_name in PLAY_STOP or event_name == "UserDataSaved":
+                logger.info(
+                    f"{event_info.item_name} {self._finish_reason(event_info)}，"
+                    f"未达到看完阈值 {int(self._threshold)}%"
+                )
+
+    @staticmethod
+    def _existing_status(processed_items: Dict, title: str) -> Optional[str]:
+        """读取条目记录里的状态；缺 status 的旧记录按是否有评分推断。"""
+        existing = processed_items.get(title)
+        if not isinstance(existing, dict):
+            return None
+        return existing.get("status") or ("collect" if existing.get("rating") else "do")
+
+    def _skip_sync(self, processed_items: Dict, title: str, status: str, quiet: bool = False) -> bool:
+        """
+        判断本次同步是否应跳过：
+
+        - 状态没变化不重复请求豆瓣
+        - 已「看过」的条目不降级回「在看」（二刷/三刷）
+        """
+        current = self._existing_status(processed_items, title)
+        if current == status:
+            if not quiet:
+                logger.info(f"{title} 已是豆瓣{'看过' if status == 'collect' else '在看'}，不处理")
+            return True
+        if current == "collect" and status == "do":
+            if quiet:
+                logger.debug(f"{title} 已标记为看过，忽略本次「在看」（二刷不降级）")
+            else:
+                logger.info(f"{title} 已标记为看过，忽略本次「在看」（二刷不降级）")
+            return True
+        return False
+
+    def _handle_play_start(self, event_info: WebhookEventInfo, processed_items: Dict):
+        """开始播放：剧集第 2 集起直接记「在看」，第 1 集等进度达标；电影起播即记「在看」。"""
         if event_info.item_type == "TV":
-            self._process_tv_show(event_info, processed_items)
+            identity = self._resolve_series_identity(event_info)
+            if not identity:
+                return
+            title, season_id, episode_id = identity
+            if episode_id <= 1:
+                logger.info(f"开始播放 {event_info.item_name}，第1集需进度达到 {int(self._threshold)}% 才记在看")
+                return
+            self._apply_tv_status(title, season_id, episode_id, "do", "起播即标记为在看",
+                                  event_info, processed_items, quiet=True)
         elif event_info.item_type == "MOV":
-            self._process_movie(event_info, processed_items)
+            self._apply_movie_status(event_info.item_name, "do", "起播即标记为在看",
+                                     event_info, processed_items, quiet=True)
+
+    def _handle_in_progress(self, event_info: WebhookEventInfo, processed_items: Dict):
+        """未看完的播放事件：按进度判断是否记「在看」或「看过」。"""
+        if event_info.item_type == "TV":
+            if event_info.percentage is None:
+                # 没有进度字段的起播类事件，按起播规则处理
+                self._handle_play_start(event_info, processed_items)
+                return
+            self._handle_tv_progress(event_info, processed_items, float(event_info.percentage))
+        elif event_info.item_type == "MOV":
+            self._handle_movie_progress(event_info, processed_items)
+
+    def _handle_tv_progress(self, event_info: WebhookEventInfo, processed_items: Dict, percentage: float):
+        identity = self._resolve_series_identity(event_info)
+        if not identity:
+            return
+        title, season_id, episode_id = identity
+        if episode_id <= 1 and not self._first:
+            return
+        key = self.format_title(title, season_id)
+        if self._existing_status(processed_items, key) == "collect":
+            logger.debug(f"{key} 已标记为看过，忽略本次进度事件（二刷不降级）")
+            return
+
+        if episode_id <= 1:
+            # 第 1 集：达到阈值才记在看
+            if percentage >= self._threshold:
+                self._apply_tv_status(title, season_id, episode_id, "do",
+                                      f"第1集进度 {round(percentage, 1)}% 达到阈值，标记为在看",
+                                      event_info, processed_items, quiet=True)
+            return
+
+        if percentage < self._threshold:
+            # 第 2 集起：只要在播就记在看
+            self._apply_tv_status(title, season_id, episode_id, "do",
+                                  f"第{episode_id}集观看中，标记为在看",
+                                  event_info, processed_items, quiet=True)
+            return
+
+        # 第 2 集起且进度达标：最后一集记看过，其余仍是在看
+        mediainfo = self._resolve_tv_media(title, season_id, event_info)
+        episodes = (mediainfo.seasons.get(season_id, []) if mediainfo else []) or []
+        total = len(episodes)
+        if total and episode_id >= total:
+            self._apply_tv_status(title, season_id, episode_id, "collect",
+                                  f"最后一集（共{total}集）进度 {round(percentage, 1)}% 达到阈值，标记为看过",
+                                  event_info, processed_items, mediainfo=mediainfo)
+        else:
+            self._apply_tv_status(title, season_id, episode_id, "do",
+                                  f"第{episode_id}集达到阈值，标记为在看",
+                                  event_info, processed_items, quiet=True, mediainfo=mediainfo)
+
+    def _handle_movie_progress(self, event_info: WebhookEventInfo, processed_items: Dict):
+        """电影播放中：未标记时记「在看」，进度达到阈值记「看过」；已看过不降级。"""
+        title = event_info.item_name
+        current = self._existing_status(processed_items, title)
+        if current == "collect":
+            # 已看过不降级
+            return
+
+        percentage = event_info.percentage
+        if percentage is not None and float(percentage) >= self._threshold:
+            self._apply_movie_status(
+                title, "collect",
+                f"进度 {round(float(percentage), 1)}% 达到阈值，标记为看过",
+                event_info, processed_items,
+            )
+            return
+
+        if current == "do":
+            return
+        self._apply_movie_status(title, "do", "播放中，标记为在看",
+                                 event_info, processed_items, quiet=True)
+
+    def _apply_movie_status(self, title: str, status: str, action: str,
+                            event_info: WebhookEventInfo, processed_items: Dict,
+                            quiet: bool = False):
+        """同步电影状态到豆瓣，供起播/进度/看完三条路径复用。"""
+        if self._skip_sync(processed_items, title, status, quiet=quiet):
+            return
+        mediainfo = self._resolve_movie_media(title, event_info)
+        if not mediainfo:
+            self._retry_pending(processed_items)
+            return
+        logger.info(f"{title} {action}")
+        sync_ret = self._sync_to_douban(title, status, event_info.item_type, processed_items, mediainfo.poster_path)
+        if sync_ret is not None:
+            self._retry_pending(processed_items, exclude=title)
 
     def _is_finished(self, event_info: WebhookEventInfo) -> bool:
         """
@@ -212,17 +346,57 @@ class DouBanWatchLog(_PluginBase):
             return None
         return title, season_id, episode_id
 
-    def _process_tv_show(self, event_info: WebhookEventInfo, processed_items: Dict):
-        identity = self._resolve_series_identity(event_info)
-        if not identity:
-            return
-        title, season_id, episode_id = identity
-
+    def _resolve_tv_media(self, title: str, season_id: int, event_info: WebhookEventInfo) -> Optional[MediaInfo]:
         tmdb_id = event_info.tmdb_id
         # Jellyfin 剧集事件的 Provider_tmdb 指向单集，用它查剧集必然 404，
         # 直接按标题识别；Emby 已通过 SeriesId 补查剧集身份，media_id 是剧集 ID，可继续使用。
         if event_info.channel == "jellyfin":
             tmdb_id = None
+
+        meta = MetaInfo(title)
+        meta.begin_season = season_id
+        meta.type = MediaType("电视剧")
+        mediainfo = self._recognize_media(meta, tmdb_id)
+        if not mediainfo:
+            logger.warn(f'标题：{title}，tmdbid：{tmdb_id}，指定tmdbid未识别到媒体信息，尝试仅使用标题识别')
+            mediainfo = self._recognize_media(meta, None)
+            if not mediainfo:
+                logger.error('仍然未识别到媒体信息，请检查TMDB网络连接...')
+        return mediainfo
+
+    def _resolve_movie_media(self, title: str, event_info: WebhookEventInfo) -> Optional[MediaInfo]:
+        meta = MetaInfo(title)
+        meta.type = MediaType("电影")
+        mediainfo = self._recognize_media(meta, event_info.tmdb_id)
+        if not mediainfo:
+            logger.warn(f'标题：{title}，tmdbid：{event_info.tmdb_id}，指定tmdbid未识别到媒体信息，尝试仅使用标题识别')
+            mediainfo = self._recognize_media(meta, None)
+            if not mediainfo:
+                logger.error('仍然未识别到媒体信息，请检查TMDB网络连接...')
+        return mediainfo
+
+    def _apply_tv_status(self, title: str, season_id: int, episode_id: int, status: str, action: str,
+                         event_info: WebhookEventInfo, processed_items: Dict, quiet: bool = False,
+                         mediainfo: Optional[MediaInfo] = None):
+        """解析剧集名称并同步豆瓣状态，供起播/进度/看完三条路径复用。"""
+        key = self.format_title(title, season_id)
+        if self._skip_sync(processed_items, key, status, quiet=quiet):
+            return
+        if mediainfo is None:
+            mediainfo = self._resolve_tv_media(title, season_id, event_info)
+            if not mediainfo:
+                self._retry_pending(processed_items)
+                return
+        logger.info(f"{key} 第{season_id}季 第{episode_id}集 → {action}")
+        sync_ret = self._sync_to_douban(key, status, event_info.item_type, processed_items, mediainfo.poster_path)
+        if sync_ret is not None:
+            self._retry_pending(processed_items, exclude=key)
+
+    def _process_tv_show(self, event_info: WebhookEventInfo, processed_items: Dict):
+        identity = self._resolve_series_identity(event_info)
+        if not identity:
+            return
+        title, season_id, episode_id = identity
 
         # 不标记第一集时保持原行为：第 1 集直接跳过
         if episode_id <= 1 and not self._first:
@@ -230,18 +404,10 @@ class DouBanWatchLog(_PluginBase):
             self._retry_pending(processed_items)
             return
 
-        meta = MetaInfo(title)
-        meta.begin_season = season_id
-        meta.type = MediaType("电视剧")
-        mediainfo = self._recognize_media(meta, tmdb_id)
-
+        mediainfo = self._resolve_tv_media(title, season_id, event_info)
         if not mediainfo:
-            logger.warn(f'标题：{title}，tmdbid：{tmdb_id}，指定tmdbid未识别到媒体信息，尝试仅使用标题识别')
-            mediainfo = self._recognize_media(meta, None)
-            if not mediainfo:
-                logger.error(f'仍然未识别到媒体信息，请检查TMDB网络连接...')
-                self._retry_pending(processed_items)
-                return
+            self._retry_pending(processed_items)
+            return
 
         episodes = mediainfo.seasons.get(season_id, []) or []
         total = len(episodes)
@@ -259,14 +425,9 @@ class DouBanWatchLog(_PluginBase):
             status = "do"
             action = "标记为在看"
 
-        existing = processed_items.get(title)
-        if isinstance(existing, dict):
-            existing_status = existing.get("status") or ("collect" if existing.get("rating") else "do")
-            # 状态没升级就不重复请求豆瓣；看完（collect）仍允许覆盖此前的「在看」
-            if existing_status == status:
-                logger.info(f"{title} 已是豆瓣{'看过' if status == 'collect' else '在看'}，不处理")
-                self._retry_pending(processed_items)
-                return
+        if self._skip_sync(processed_items, title, status):
+            self._retry_pending(processed_items)
+            return
 
         logger.info(f"{title} 第{season_id}季 第{episode_id}集 → {action}")
         sync_ret = self._sync_to_douban(title, status, event_info.item_type, processed_items, mediainfo.poster_path)
@@ -274,29 +435,8 @@ class DouBanWatchLog(_PluginBase):
             self._retry_pending(processed_items, exclude=title)
 
     def _process_movie(self, event_info: WebhookEventInfo, processed_items: Dict):
-        title = event_info.item_name
-
-        meta = MetaInfo(title)
-        meta.type = MediaType("电影")
-        mediainfo = self._recognize_media(meta, event_info.tmdb_id)
-
-        if not mediainfo:
-            logger.warn(f'标题：{title}，tmdbid：{event_info.tmdb_id}，指定tmdbid未识别到媒体信息，尝试仅使用标题识别')
-            mediainfo = self._recognize_media(meta, None)
-            if not mediainfo:
-                logger.error(f'仍然未识别到媒体信息，请检查TMDB网络连接...')
-                self._retry_pending(processed_items)
-                return
-
-        if processed_items.get(title):
-            logger.info(f"{title} 已同步到豆瓣看过，不处理")
-            self._retry_pending(processed_items)
-            return
-
-        logger.info(f"{title} → 标记为看过")
-        sync_ret = self._sync_to_douban(title, "collect", event_info.item_type, processed_items, mediainfo.poster_path)
-        if sync_ret is not None:
-            self._retry_pending(processed_items, exclude=title)
+        self._apply_movie_status(event_info.item_name, "collect", "→ 标记为看过",
+                                 event_info, processed_items)
 
     def _retry_pending(self, processed_items: Dict, exclude: str = None):
         self._wait_process = self.get_data('wait') or {}
@@ -598,6 +738,13 @@ class DouBanWatchLog(_PluginBase):
                 "auth": "bear",
                 "summary": "给条目打分",
             },
+            {
+                "path": "/played",
+                "endpoint": self.api_played,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "手动标记为看过",
+            },
         ]
 
     def api_items(
@@ -731,6 +878,43 @@ class DouBanWatchLog(_PluginBase):
             "rating": rating or 0,
             "rated_at": data[title].get("rated_at"),
         })
+
+    def api_played(self, payload: Dict[str, Any]) -> schemas.Response:
+        """
+        把一条「在看」记录手动标记为「看过」，并同步豆瓣。
+        """
+        title = str(payload.get("title") or "").strip()
+        if not title:
+            return schemas.Response(success=False, message="缺少标题")
+
+        data: Dict = self.get_data("data") or {}
+        value = data.get(title)
+        if not isinstance(value, dict) or not value.get("subject_id"):
+            return schemas.Response(success=False, message="找不到该条目的豆瓣 ID，请重新同步一次")
+
+        current = value.get("status") or ("collect" if value.get("rating") else "do")
+        if current == "collect":
+            return schemas.Response(success=True, data={
+                "status": "collect",
+                "timestamp": value.get("timestamp"),
+            })
+
+        subject_id = str(value["subject_id"])
+        rating = int(value.get("rating") or 0)
+        helper = DoubanHelper(user_cookie=self._cookie)
+        ok = helper.set_watching_status(
+            subject_id=subject_id, status="collect", private=self._private, rating=rating or None
+        )
+        if not ok:
+            message = "豆瓣拒绝访问，请检查 Cookie 是否失效" if helper.unavailable else "豆瓣返回失败"
+            logger.error(f"标记看过失败 {title}：{message}")
+            return schemas.Response(success=False, message=message)
+
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        data[title] = {**value, "status": "collect", "timestamp": now}
+        self.save_data("data", data)
+        logger.info(f"{title} 已手动标记为看过")
+        return schemas.Response(success=True, data={"status": "collect", "timestamp": now})
 
     def _recover_poster(self, title: str, value: Dict[str, Any], data: Dict) -> str:
         """旧记录缺海报时补识别一次并写回；失败按天节流，避免每次请求都去识别。"""

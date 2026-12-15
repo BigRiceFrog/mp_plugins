@@ -115,6 +115,20 @@ async function submit(group, item, star) {
   }
 }
 
+async function markPlayed(group, item) {
+  if (pending.value || item.status === 'collect') return
+  pending.value = item.title
+  try {
+    await props.api.post(`${base.value}/played`, { title: item.title })
+    item.status = 'collect'
+    notify(`《${item.subject_name}》已标记为看过`)
+  } catch (error) {
+    notify(error.message || '标记看过失败', 'error')
+  } finally {
+    pending.value = ''
+  }
+}
+
 function hoverValue(item, star) {
   if (pending.value === item.title) return 0
   hovered.value = { title: item.title, value: star }
@@ -217,6 +231,17 @@ onMounted(() => load(true))
                 >
                   {{ statusText(item.status) }}
                 </VChip>
+                <VBtn
+                  v-if="item.status !== 'collect'"
+                  icon="mdi-check-bold"
+                  size="x-small"
+                  color="success"
+                  variant="flat"
+                  class="poster-action"
+                  :loading="pending === item.title"
+                  title="标记为看过"
+                  @click.stop="markPlayed(group, item)"
+                />
               </div>
 
               <div class="pa-2 d-flex flex-column flex-grow-1">
@@ -298,6 +323,12 @@ onMounted(() => load(true))
   position: absolute;
   top: 6px;
   left: 6px;
+}
+
+.poster-action {
+  position: absolute;
+  top: 6px;
+  right: 6px;
 }
 
 .title-line {

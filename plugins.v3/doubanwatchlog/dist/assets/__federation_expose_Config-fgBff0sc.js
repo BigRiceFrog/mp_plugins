@@ -132,7 +132,7 @@ return (_ctx, _cache) => {
             _createVNode(_component_VTextField, {
               modelValue: local.threshold,
               "onUpdate:modelValue": _cache[3] || (_cache[3] = $event => ((local.threshold) = $event)),
-              label: "Jellyfin 看完进度阈值(%)",
+              label: "看完进度阈值(%)",
               placeholder: "默认 80",
               density: "compact",
               variant: "outlined",
@@ -293,7 +293,7 @@ return (_ctx, _cache) => {
       variant: "tonal",
       density: "compact",
       class: "mt-2",
-      text: "本版本只在「看完」时同步：Emby 勾选通知里的「已标记为已播放」，Jellyfin 依赖播放停止时达到进度阈值（或手动标记已播放）。开始播放仅记日志不写豆瓣。剧集第 1 集写「在看」，最后一集写「看过」。"
+      text: "同步规则：剧集第 1 集进度达到阈值记「在看」，第 2 集起起播即记「在看」，最后一集达到阈值记「看过」；电影起播即记「在看」，达到阈值（或 Emby「已标记为已播放」/ Jellyfin 停止时达到阈值）记「看过」；已看过的条目二刷不降级。电影进度判定需 Jellyfin 的 webhook 勾选「Playback Progress」，Emby 没有进度事件，会在暂停或停止时按播放进度补记。"
     }),
     _createElementVNode("div", _hoisted_2, [
       _createVNode(_component_VBtn, {

@@ -8,7 +8,7 @@ const _export_sfc = (sfc, props) => {
   return target;
 };
 
-const {createElementVNode:_createElementVNode,toDisplayString:_toDisplayString,createTextVNode:_createTextVNode,resolveComponent:_resolveComponent,withCtx:_withCtx,createVNode:_createVNode,openBlock:_openBlock,createBlock:_createBlock,createCommentVNode:_createCommentVNode,createElementBlock:_createElementBlock,renderList:_renderList,Fragment:_Fragment,normalizeClass:_normalizeClass} = await importShared('vue');
+const {createElementVNode:_createElementVNode,toDisplayString:_toDisplayString,createTextVNode:_createTextVNode,resolveComponent:_resolveComponent,withCtx:_withCtx,createVNode:_createVNode,openBlock:_openBlock,createBlock:_createBlock,createCommentVNode:_createCommentVNode,createElementBlock:_createElementBlock,renderList:_renderList,Fragment:_Fragment,withModifiers:_withModifiers,normalizeClass:_normalizeClass} = await importShared('vue');
 
 
 const _hoisted_1 = { class: "d-flex flex-wrap align-center ga-3 mb-4" };
@@ -159,6 +159,20 @@ async function submit(group, item, star) {
     notify(`《${item.subject_name}》已打 ${star} 星`);
   } catch (error) {
     notify(error.message || '打分失败', 'error');
+  } finally {
+    pending.value = '';
+  }
+}
+
+async function markPlayed(group, item) {
+  if (pending.value || item.status === 'collect') return
+  pending.value = item.title;
+  try {
+    await props.api.post(`${base.value}/played`, { title: item.title });
+    item.status = 'collect';
+    notify(`《${item.subject_name}》已标记为看过`);
+  } catch (error) {
+    notify(error.message || '标记看过失败', 'error');
   } finally {
     pending.value = '';
   }
@@ -352,7 +366,20 @@ return (_ctx, _cache) => {
                                       _createTextVNode(_toDisplayString(statusText(item.status)), 1)
                                     ]),
                                     _: 2
-                                  }, 1032, ["color"])
+                                  }, 1032, ["color"]),
+                                  (item.status !== 'collect')
+                                    ? (_openBlock(), _createBlock(_component_VBtn, {
+                                        key: 2,
+                                        icon: "mdi-check-bold",
+                                        size: "x-small",
+                                        color: "success",
+                                        variant: "flat",
+                                        class: "poster-action",
+                                        loading: pending.value === item.title,
+                                        title: "标记为看过",
+                                        onClick: _withModifiers($event => (markPlayed(group, item)), ["stop"])
+                                      }, null, 8, ["loading", "onClick"]))
+                                    : _createCommentVNode("", true)
                                 ]),
                                 _createElementVNode("div", _hoisted_9, [
                                   _createElementVNode("div", {
@@ -445,6 +472,6 @@ return (_ctx, _cache) => {
 }
 
 };
-const Page = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-a3e430fc"]]);
+const Page = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-f4050324"]]);
 
 export { Page as default };

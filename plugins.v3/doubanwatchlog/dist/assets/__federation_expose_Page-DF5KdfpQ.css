@@ -1,45 +1,50 @@
 
-.month-card[data-v-a3e430fc] {
+.month-card[data-v-f4050324] {
   overflow: hidden;
 }
-.month-header[data-v-a3e430fc] {
+.month-header[data-v-f4050324] {
   cursor: pointer;
   user-select: none;
 }
-.poster-slot[data-v-a3e430fc] {
+.poster-slot[data-v-f4050324] {
   position: relative;
   width: 100%;
   aspect-ratio: 2 / 3;
   overflow: hidden;
   background: rgba(255, 255, 255, 0.04);
 }
-.poster-image[data-v-a3e430fc] {
+.poster-image[data-v-f4050324] {
   width: 100%;
   height: 100%;
 }
-.poster-badge[data-v-a3e430fc] {
+.poster-badge[data-v-f4050324] {
   position: absolute;
   top: 6px;
   left: 6px;
 }
-.title-line[data-v-a3e430fc] {
+.poster-action[data-v-f4050324] {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+}
+.title-line[data-v-f4050324] {
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
   line-height: 1.25;
 }
-.star-row[data-v-a3e430fc] {
+.star-row[data-v-f4050324] {
   gap: 1px;
 }
-.star-icon[data-v-a3e430fc] {
+.star-icon[data-v-f4050324] {
   cursor: pointer;
   transition: transform 0.12s ease;
 }
-.star-icon[data-v-a3e430fc]:hover {
+.star-icon[data-v-f4050324]:hover {
   transform: scale(1.16);
 }
-.star-disabled[data-v-a3e430fc] {
+.star-disabled[data-v-f4050324] {
   pointer-events: none;
   opacity: 0.5;
 }
