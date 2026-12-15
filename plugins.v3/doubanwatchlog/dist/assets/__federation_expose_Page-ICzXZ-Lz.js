@@ -8,36 +8,37 @@ const _export_sfc = (sfc, props) => {
   return target;
 };
 
-const {createElementVNode:_createElementVNode,toDisplayString:_toDisplayString,createTextVNode:_createTextVNode,resolveComponent:_resolveComponent,withCtx:_withCtx,createVNode:_createVNode,openBlock:_openBlock,createBlock:_createBlock,createCommentVNode:_createCommentVNode,createElementBlock:_createElementBlock,renderList:_renderList,Fragment:_Fragment,withModifiers:_withModifiers,normalizeClass:_normalizeClass} = await importShared('vue');
+const {createElementVNode:_createElementVNode,toDisplayString:_toDisplayString,createTextVNode:_createTextVNode,resolveComponent:_resolveComponent,withCtx:_withCtx,createVNode:_createVNode,renderList:_renderList,Fragment:_Fragment,openBlock:_openBlock,createElementBlock:_createElementBlock,createCommentVNode:_createCommentVNode,createBlock:_createBlock,withModifiers:_withModifiers,normalizeClass:_normalizeClass} = await importShared('vue');
 
 
 const _hoisted_1 = { class: "d-flex flex-wrap align-center ga-3 mb-4" };
-const _hoisted_2 = {
-  key: 1,
+const _hoisted_2 = { key: 0 };
+const _hoisted_3 = {
+  key: 2,
   class: "text-medium-emphasis text-body-2 py-10 text-center"
 };
-const _hoisted_3 = ["onClick"];
-const _hoisted_4 = { class: "text-subtitle-2 font-weight-medium" };
-const _hoisted_5 = {
+const _hoisted_4 = ["onClick"];
+const _hoisted_5 = { class: "text-subtitle-2 font-weight-medium" };
+const _hoisted_6 = {
   key: 1,
   class: "pa-3"
 };
-const _hoisted_6 = { class: "poster-slot" };
-const _hoisted_7 = { class: "d-flex align-center justify-center fill-height" };
-const _hoisted_8 = {
+const _hoisted_7 = { class: "poster-slot" };
+const _hoisted_8 = { class: "d-flex align-center justify-center fill-height" };
+const _hoisted_9 = {
   key: 1,
   class: "d-flex align-center justify-center fill-height"
 };
-const _hoisted_9 = { class: "pa-2 d-flex flex-column flex-grow-1" };
-const _hoisted_10 = ["title"];
-const _hoisted_11 = { class: "text-caption text-medium-emphasis mt-1" };
-const _hoisted_12 = { class: "d-flex align-center mt-auto pt-2 star-row" };
-const _hoisted_13 = {
+const _hoisted_10 = { class: "pa-2 d-flex flex-column flex-grow-1" };
+const _hoisted_11 = ["title"];
+const _hoisted_12 = { class: "text-caption text-medium-emphasis mt-1" };
+const _hoisted_13 = { class: "d-flex align-center mt-auto pt-2 star-row" };
+const _hoisted_14 = {
   key: 1,
   class: "text-caption text-medium-emphasis"
 };
-const _hoisted_14 = {
-  key: 2,
+const _hoisted_15 = {
+  key: 3,
   class: "d-flex justify-center mt-2"
 };
 
@@ -59,6 +60,7 @@ const props = __props;
 
 const base = computed(() => `plugin/${props.pluginId}`);
 const groups = ref([]);
+const wishlistHistory = ref([]);
 const loading = ref(false);
 const pending = ref('');
 const keyword = ref('');
@@ -108,6 +110,20 @@ function isOpen(group, index) {
 
 function toggle(group, index) {
   expanded.value[group.key] = !isOpen(group, index);
+}
+
+async function loadWishlistHistory() {
+  try {
+    const data = unwrap(await props.api.get(base.value + '/wishlist-history'));
+    wishlistHistory.value = data?.items || [];
+  } catch (error) {
+    // 想看记录不可用时不影响档案页。
+  }
+}
+
+function refreshAll() {
+  load(true);
+  loadWishlistHistory();
 }
 
 async function load(reset = false) {
@@ -193,19 +209,24 @@ watch(keyword, () => {
   searchTimer = setTimeout(() => load(true), 350);
 });
 
-onMounted(() => load(true));
+onMounted(() => { load(true); loadWishlistHistory(); });
 
 return (_ctx, _cache) => {
   const _component_VChip = _resolveComponent("VChip");
   const _component_VSpacer = _resolveComponent("VSpacer");
   const _component_VTextField = _resolveComponent("VTextField");
   const _component_VBtn = _resolveComponent("VBtn");
+  const _component_VCardTitle = _resolveComponent("VCardTitle");
+  const _component_VDivider = _resolveComponent("VDivider");
+  const _component_VListItemTitle = _resolveComponent("VListItemTitle");
+  const _component_VListItemSubtitle = _resolveComponent("VListItemSubtitle");
+  const _component_VListItem = _resolveComponent("VListItem");
+  const _component_VList = _resolveComponent("VList");
+  const _component_VCard = _resolveComponent("VCard");
   const _component_VProgressLinear = _resolveComponent("VProgressLinear");
   const _component_VIcon = _resolveComponent("VIcon");
-  const _component_VDivider = _resolveComponent("VDivider");
   const _component_VImg = _resolveComponent("VImg");
   const _component_VProgressCircular = _resolveComponent("VProgressCircular");
-  const _component_VCard = _resolveComponent("VCard");
   const _component_VCol = _resolveComponent("VCol");
   const _component_VRow = _resolveComponent("VRow");
   const _component_VSnackbar = _resolveComponent("VSnackbar");
@@ -217,7 +238,7 @@ return (_ctx, _cache) => {
   }, {
     default: _withCtx(() => [
       _createElementVNode("div", _hoisted_1, [
-        _cache[4] || (_cache[4] = _createElementVNode("div", { class: "text-h6" }, "豆瓣档案", -1)),
+        _cache[3] || (_cache[3] = _createElementVNode("div", { class: "text-h6" }, "豆瓣档案", -1)),
         _createVNode(_component_VChip, {
           color: unrated.value ? 'warning' : 'success',
           variant: "tonal",
@@ -255,19 +276,70 @@ return (_ctx, _cache) => {
           variant: "text",
           size: "small",
           loading: loading.value,
-          onClick: _cache[1] || (_cache[1] = $event => (load(true)))
+          onClick: refreshAll
         }, null, 8, ["loading"])
       ]),
+      (wishlistHistory.value.length)
+        ? (_openBlock(), _createBlock(_component_VCard, {
+            key: 0,
+            variant: "outlined",
+            class: "mb-4",
+            elevation: "0"
+          }, {
+            default: _withCtx(() => [
+              _createVNode(_component_VCardTitle, { class: "text-subtitle-2" }, {
+                default: _withCtx(() => [...(_cache[4] || (_cache[4] = [
+                  _createTextVNode("豆瓣想看同步记录", -1)
+                ]))]),
+                _: 1
+              }),
+              _createVNode(_component_VDivider),
+              _createVNode(_component_VList, {
+                density: "compact",
+                class: "py-0"
+              }, {
+                default: _withCtx(() => [
+                  (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(wishlistHistory.value.slice(0, 8), (row) => {
+                    return (_openBlock(), _createBlock(_component_VListItem, {
+                      key: row.douban_id
+                    }, {
+                      default: _withCtx(() => [
+                        _createVNode(_component_VListItemTitle, null, {
+                          default: _withCtx(() => [
+                            _createTextVNode(_toDisplayString(row.title), 1)
+                          ]),
+                          _: 2
+                        }, 1024),
+                        _createVNode(_component_VListItemSubtitle, null, {
+                          default: _withCtx(() => [
+                            _createTextVNode(_toDisplayString(row.action === 'subscribe' ? '已订阅 TMDB ' + row.tmdbid + (row.season ? ' S' + String(row.season).padStart(2, '0') : '') : row.action === 'exist' ? '媒体库已存在' : '待处理') + " ", 1),
+                            (row.error)
+                              ? (_openBlock(), _createElementBlock("span", _hoisted_2, " · " + _toDisplayString(row.error), 1))
+                              : _createCommentVNode("", true)
+                          ]),
+                          _: 2
+                        }, 1024)
+                      ]),
+                      _: 2
+                    }, 1024))
+                  }), 128))
+                ]),
+                _: 1
+              })
+            ]),
+            _: 1
+          }))
+        : _createCommentVNode("", true),
       (loading.value)
         ? (_openBlock(), _createBlock(_component_VProgressLinear, {
-            key: 0,
+            key: 1,
             indeterminate: "",
             color: "primary",
             class: "mb-4"
           }))
         : _createCommentVNode("", true),
       (!loading.value && !groups.value.length)
-        ? (_openBlock(), _createElementBlock("div", _hoisted_2, " 还没记录。看完的剧集或电影会自动出现在这里。 "))
+        ? (_openBlock(), _createElementBlock("div", _hoisted_3, " 还没记录。看完的剧集或电影会自动出现在这里。 "))
         : _createCommentVNode("", true),
       (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(groups.value, (group, index) => {
         return (_openBlock(), _createBlock(_component_VCard, {
@@ -285,7 +357,7 @@ return (_ctx, _cache) => {
                 icon: isOpen(group, index) ? 'mdi-chevron-down' : 'mdi-chevron-right',
                 size: "20"
               }, null, 8, ["icon"]),
-              _createElementVNode("span", _hoisted_4, _toDisplayString(group.label), 1),
+              _createElementVNode("span", _hoisted_5, _toDisplayString(group.label), 1),
               _createVNode(_component_VChip, {
                 size: "x-small",
                 variant: "tonal"
@@ -308,12 +380,12 @@ return (_ctx, _cache) => {
                     _: 2
                   }, 1024))
                 : _createCommentVNode("", true)
-            ], 8, _hoisted_3),
+            ], 8, _hoisted_4),
             (isOpen(group, index))
               ? (_openBlock(), _createBlock(_component_VDivider, { key: 0 }))
               : _createCommentVNode("", true),
             (isOpen(group, index))
-              ? (_openBlock(), _createElementBlock("div", _hoisted_5, [
+              ? (_openBlock(), _createElementBlock("div", _hoisted_6, [
                   _createVNode(_component_VRow, { dense: "" }, {
                     default: _withCtx(() => [
                       (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(group.items, (item) => {
@@ -331,7 +403,7 @@ return (_ctx, _cache) => {
                               elevation: "0"
                             }, {
                               default: _withCtx(() => [
-                                _createElementVNode("div", _hoisted_6, [
+                                _createElementVNode("div", _hoisted_7, [
                                   (item.poster)
                                     ? (_openBlock(), _createBlock(_component_VImg, {
                                         key: 0,
@@ -341,7 +413,7 @@ return (_ctx, _cache) => {
                                         class: "poster-image"
                                       }, {
                                         placeholder: _withCtx(() => [
-                                          _createElementVNode("div", _hoisted_7, [
+                                          _createElementVNode("div", _hoisted_8, [
                                             _createVNode(_component_VIcon, {
                                               icon: "mdi-image-outline",
                                               size: "28"
@@ -350,7 +422,7 @@ return (_ctx, _cache) => {
                                         ]),
                                         _: 1
                                       }, 8, ["src"]))
-                                    : (_openBlock(), _createElementBlock("div", _hoisted_8, [
+                                    : (_openBlock(), _createElementBlock("div", _hoisted_9, [
                                         _createVNode(_component_VIcon, {
                                           icon: "mdi-filmstrip-box-multiple",
                                           size: "28"
@@ -381,12 +453,12 @@ return (_ctx, _cache) => {
                                       }, null, 8, ["loading", "onClick"]))
                                     : _createCommentVNode("", true)
                                 ]),
-                                _createElementVNode("div", _hoisted_9, [
+                                _createElementVNode("div", _hoisted_10, [
                                   _createElementVNode("div", {
                                     class: "text-body-2 font-weight-medium title-line",
                                     title: item.subject_name
-                                  }, _toDisplayString(item.subject_name), 9, _hoisted_10),
-                                  _createElementVNode("div", _hoisted_11, [
+                                  }, _toDisplayString(item.subject_name), 9, _hoisted_11),
+                                  _createElementVNode("div", _hoisted_12, [
                                     _createTextVNode(_toDisplayString(item.type), 1),
                                     (shortDate(item.timestamp))
                                       ? (_openBlock(), _createElementBlock(_Fragment, { key: 0 }, [
@@ -394,7 +466,7 @@ return (_ctx, _cache) => {
                                         ], 64))
                                       : _createCommentVNode("", true)
                                   ]),
-                                  _createElementVNode("div", _hoisted_12, [
+                                  _createElementVNode("div", _hoisted_13, [
                                     (_openBlock(), _createElementBlock(_Fragment, null, _renderList(5, (star) => {
                                       return _createVNode(_component_VIcon, {
                                         key: star,
@@ -403,7 +475,7 @@ return (_ctx, _cache) => {
                                         size: "18",
                                         class: _normalizeClass(["star-icon", { 'star-disabled': pending.value === item.title }]),
                                         onMouseenter: $event => (hoverValue(item, star)),
-                                        onMouseleave: _cache[2] || (_cache[2] = $event => (hovered.value = { title: '', value: 0 })),
+                                        onMouseleave: _cache[1] || (_cache[1] = $event => (hovered.value = { title: '', value: 0 })),
                                         onClick: $event => (submit(group, item, star))
                                       }, null, 8, ["icon", "color", "class", "onMouseenter", "onClick"])
                                     }), 64)),
@@ -418,7 +490,7 @@ return (_ctx, _cache) => {
                                       : _createCommentVNode("", true),
                                     _createVNode(_component_VSpacer),
                                     (item.rating)
-                                      ? (_openBlock(), _createElementBlock("span", _hoisted_13, " 已评 "))
+                                      ? (_openBlock(), _createElementBlock("span", _hoisted_14, " 已评 "))
                                       : _createCommentVNode("", true)
                                   ])
                                 ])
@@ -439,7 +511,7 @@ return (_ctx, _cache) => {
         }, 1024))
       }), 128)),
       (hasMore.value)
-        ? (_openBlock(), _createElementBlock("div", _hoisted_14, [
+        ? (_openBlock(), _createElementBlock("div", _hoisted_15, [
             _createVNode(_component_VBtn, {
               variant: "tonal",
               size: "small",
@@ -455,7 +527,7 @@ return (_ctx, _cache) => {
         : _createCommentVNode("", true),
       _createVNode(_component_VSnackbar, {
         modelValue: snackbar.value.show,
-        "onUpdate:modelValue": _cache[3] || (_cache[3] = $event => ((snackbar.value.show) = $event)),
+        "onUpdate:modelValue": _cache[2] || (_cache[2] = $event => ((snackbar.value.show) = $event)),
         color: snackbar.value.color,
         timeout: "2400",
         location: "bottom"
@@ -472,6 +544,6 @@ return (_ctx, _cache) => {
 }
 
 };
-const Page = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-f4050324"]]);
+const Page = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-4e2d6082"]]);
 
 export { Page as default };

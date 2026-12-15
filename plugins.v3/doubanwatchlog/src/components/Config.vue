@@ -15,6 +15,11 @@ const defaults = {
   user: '',
   exclude: '',
   cookie: '',
+  wishlist_enabled: false,
+  wishlist_users: '',
+  wishlist_username: 'admin',
+  wishlist_days: 7,
+  wishlist_onlyonce: false,
   pc_month: 3,
   pc_num: 50,
   mobile_month: 2,
@@ -35,7 +40,7 @@ onMounted(() => {
 function save() {
   const payload = JSON.parse(JSON.stringify(local))
   // 数字字段保持数值，避免后端收到字符串
-  ;['threshold', 'pc_month', 'pc_num', 'mobile_month', 'mobile_num'].forEach(key => {
+  ;['threshold', 'pc_month', 'pc_num', 'mobile_month', 'mobile_num', 'wishlist_days'].forEach(key => {
     const parsed = Number(payload[key])
     payload[key] = Number.isFinite(parsed) ? parsed : defaults[key]
   })
@@ -88,6 +93,24 @@ function save() {
           variant="outlined"
           hide-details
         />
+      </VCol>
+    </VRow>
+
+    <VRow dense class="mt-3">
+      <VCol cols="12" md="4">
+        <VSwitch v-model="local.wishlist_enabled" label="启用豆瓣想看自动订阅" color="primary" hide-details density="comfortable" />
+      </VCol>
+      <VCol cols="12" md="4">
+        <VSwitch v-model="local.wishlist_onlyonce" label="保存后立即同步一次" color="primary" hide-details density="comfortable" />
+      </VCol>
+      <VCol cols="12" md="4">
+        <VTextField v-model="local.wishlist_days" label="新条目回溯天数" type="number" min="1" max="90" density="compact" variant="outlined" hide-details />
+      </VCol>
+      <VCol cols="12">
+        <VTextField v-model="local.wishlist_users" label="豆瓣用户 ID" placeholder="多个 ID 用英文逗号分隔" density="compact" variant="outlined" hide-details />
+      </VCol>
+      <VCol cols="12">
+        <VTextField v-model="local.wishlist_username" label="订阅归属 MoviePilot 用户" placeholder="admin" density="compact" variant="outlined" hide-details />
       </VCol>
     </VRow>
 
@@ -156,7 +179,14 @@ function save() {
       variant="tonal"
       density="compact"
       class="mt-3"
-      text="需要开启媒体服务器的 webhook；豆瓣 cookie 建议通过 CookieCloud 同步，手动填写也可以（不异地登录有效期很久）。"
+      text="想看同步读取豆瓣用户公开 RSS，无需 cookie；填写豆瓣个人主页 URL 中的用户 ID。每 30 分钟检查回溯天数内的新条目，成功处理后按豆瓣 ID 去重。失败记录仍在 RSS 中时会继续重试；RSS 只包含近期动态，无法拉取完整想看历史。订阅归属请填写实际存在的 MoviePilot 用户名。"
+    />
+    <VAlert
+      type="info"
+      variant="tonal"
+      density="compact"
+      class="mt-2"
+      text="TMDB 映射疑似空壳时，会尝试用续集标题匹配母剧和季号；季号、年份或集数信息无法唯一确认时会跳过并记录失败原因。"
     />
     <VAlert
       type="info"

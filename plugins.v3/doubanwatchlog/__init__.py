@@ -1,22 +1,27 @@
 import threading
-from datetime import datetime
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import Dict, Any, Optional, Tuple, List
 
 from fastapi import Query
 
 from app import schemas
 from app.chain.media import MediaChain
-from app.core.config import settings
-from app.core.event import eventmanager, Event
-from app.core.metainfo import MetaInfo
+from app.chain.download import DownloadChain
+from app.chain.subscribe import SubscribeChain
+from app.sdk.network import RssHelper
+from app.sdk.config import settings
+from app.sdk.events import eventmanager, Event
+from app.sdk.media import MetaInfo
 from app.plugins import _PluginBase
 from app.plugins.doubanwatchlog.DoubanHelper import DoubanHelper
 from app.schemas import WebhookEventInfo, MediaInfo
-from app.schemas.types import EventType, MediaType
+from app.schemas.types import EventType, MediaSource, MediaType
 import re
-from app.log import logger
+from app.sdk.logging import logger
 
 lock = threading.Lock()
+wishlist_lock = threading.Lock()
 
 # 视为“开始播放”的事件，剧集第 2 集起“起播即在看”
 PLAY_START = {"playback.start", "media.play", "PlaybackStart"}
@@ -40,9 +45,9 @@ class DouBanWatchLog(_PluginBase):
     # 插件图标
     plugin_icon = "douban.png"
     # 插件版本
-    plugin_version = "1.0.1"
+    plugin_version = "1.1.0"
     # 插件作者
-    plugin_author = "honue, BigRiceFrog"
+    plugin_author = "BigRiceFrog"
     # 作者主页
     author_url = "https://github.com/BigRiceFrog"
     # 插件配置项ID前缀
@@ -59,6 +64,12 @@ class DouBanWatchLog(_PluginBase):
     _exclude = ""
     _cookie = ""
     _threshold = 80.0
+    _wishlist_enabled = False
+    _wishlist_users = ""
+    _wishlist_username = "admin"
+    _wishlist_days = 7
+    _wishlist_onlyonce = False
+    _wishlist_timer = None
 
     _pc_month = None
     _pc_num = None
@@ -68,6 +79,7 @@ class DouBanWatchLog(_PluginBase):
     _wait_process: Dict = None
 
     def init_plugin(self, config: dict = None):
+        self.stop_service()
         config = config or {}
         self._enable = config.get("enable", False)
         self._private = config.get("private", True)
@@ -75,6 +87,18 @@ class DouBanWatchLog(_PluginBase):
         self._user = config.get("user", "")
         self._exclude = config.get("exclude", "")
         self._cookie = config.get("cookie", "")
+        self._wishlist_enabled = config.get("wishlist_enabled", False)
+        self._wishlist_users = config.get("wishlist_users") or ""
+        self._wishlist_username = str(config.get("wishlist_username") or "admin").strip()
+        try:
+            self._wishlist_days = max(1, min(90, int(config.get("wishlist_days") or 7)))
+        except (TypeError, ValueError):
+            self._wishlist_days = 7
+        self._wishlist_onlyonce = config.get("wishlist_onlyonce", False)
+        self._rsshelper = RssHelper()
+        self._media_chain = MediaChain()
+        self.downloadchain = DownloadChain()
+        self.subscribechain = SubscribeChain()
 
         self._threshold = float(config.get("threshold") or 80)
 
@@ -95,6 +119,16 @@ class DouBanWatchLog(_PluginBase):
             self.save_data("wait", {})
             self.save_data("data_version", DATA_VERSION)
             logger.info("豆瓣档案记录结构升级到 v2，本地历史记录已清空，豆瓣数据不受影响")
+
+        if self._wishlist_onlyonce:
+            self._wishlist_onlyonce = False
+            updated = dict(config)
+            updated["wishlist_onlyonce"] = False
+            self.update_config(updated)
+            if self._enable and self._wishlist_users.strip():
+                self._wishlist_timer = threading.Timer(3, self.sync_wishlist)
+                self._wishlist_timer.daemon = True
+                self._wishlist_timer.start()
 
     @eventmanager.register(EventType.WebhookMessage)
     def sync_log(self, event: Event):
@@ -515,6 +549,244 @@ class DouBanWatchLog(_PluginBase):
 
         return None if douban_helper.unavailable else False
 
+    @staticmethod
+    def _season_number_from_title(title: str) -> Optional[int]:
+        """读取明确的续季标记。"""
+        text = (title or "").strip()
+        match = (re.match(r"^第([0-9一二三四五六七八九十]+)(?:个|季)", text)
+                 or re.search(r"第([0-9一二三四五六七八九十]+)季$", text)
+                 or re.search(r"(?:S|\s)([0-9]{1,2})$", text, re.I)
+                 or re.search(r"[^0-9]([0-9]{1,2})$", text))
+        if not match:
+            return None
+        number = match.group(1)
+        if number.isdigit():
+            return int(number)
+        nums = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+        if number == "十":
+            return 10
+        if "十" in number:
+            left, _, right = number.partition("十")
+            return (nums.get(left, 1) * 10 if left else 10) + nums.get(right, 0)
+        return nums.get(number)
+
+    @staticmethod
+    def _field(obj, *names):
+        for name in names:
+            value = obj.get(name) if isinstance(obj, dict) else getattr(obj, name, None)
+            if value not in (None, ""):
+                return value
+        return None
+
+    def _select_wishlist_season(self, media, expected_year: str, preferred=None):
+        seasons = {int(key): episodes for key, episodes in (media.seasons or {}).items()
+                   if str(key).isdigit() and int(key) > 0 and episodes}
+        if not seasons:
+            raise ValueError("TMDB 缺少可订阅的季集信息")
+        preferred = int(preferred) if preferred is not None else None
+        if preferred is not None and preferred not in seasons:
+            raise ValueError(f"TMDB 不含第 {preferred} 季")
+        years = {int(key): str(value)[:4] for key, value in
+                 (getattr(media, "season_years", None) or {}).items() if str(key).isdigit()}
+        for info in getattr(media, "season_info", None) or []:
+            number = self._field(info, "season_number")
+            air_date = self._field(info, "air_date")
+            if number is not None and air_date:
+                years[int(number)] = str(air_date)[:4]
+        if expected_year and any(number not in years for number in seasons):
+            raw = self._media_chain.tmdb_info(
+                tmdbid=int(self._field(media, "media_id", "tmdb_id")), mtype=MediaType.TV,
+            ) or {}
+            for info in raw.get("seasons") or []:
+                if info.get("season_number") is not None and info.get("air_date"):
+                    years[int(info["season_number"])] = str(info["air_date"])[:4]
+        candidates = [number for number in seasons
+                      if (preferred is None or number == preferred)
+                      and (not expected_year or years.get(number) == expected_year)]
+        if len(candidates) != 1:
+            raise ValueError("豆瓣年份、TMDB 季号和集数未能唯一匹配")
+        return candidates[0]
+
+    def _resolve_wishlist_parent(self, title: str, meta: MetaInfo, mtype, expected_year: str = ""):
+        """搜索唯一精确同名母剧，并核对续季的年份和集数。"""
+        if not re.fullmatch(r"(?:19|20)\d{2}", expected_year):
+            return None
+        season_number = self._season_number_from_title(title)
+        if season_number is not None and not 2 <= season_number <= 20:
+            return None
+        roots = []
+        if season_number:
+            root = re.sub(r"^第[0-9一二三四五六七八九十]+(?:个|季)\s*", "", title).strip()
+            root = re.sub(r"(?:第[0-9一二三四五六七八九十]+季|[Ss]?\s*[0-9]{1,2})$", "", root).strip()
+            roots.append(root)
+        if "之" in title:
+            roots.append(title.split("之", 1)[0].strip())
+        roots = list(dict.fromkeys(root for root in roots if root and root != title))
+        matches = {}
+        for root in roots:
+            parent_meta = MetaInfo(root)
+            parent_meta.type = mtype
+            candidates = self._media_chain.search_medias(meta=parent_meta, media_source=MediaSource.TMDB)
+            parent_ids = set()
+            compact_root = "".join(character for character in root.casefold() if character.isalnum())
+            for candidate in candidates or []:
+                if self._field(candidate, "type") != MediaType.TV:
+                    continue
+                names = [self._field(candidate, field) for field in
+                         ("title", "original_title", "original_name", "en_title")]
+                names.extend(self._field(candidate, "names") or [])
+                normalized = {"".join(character for character in str(name).casefold() if character.isalnum())
+                              for name in names if name}
+                candidate_id = self._field(candidate, "media_id", "tmdb_id", "id")
+                if compact_root in normalized and candidate_id:
+                    parent_ids.add(str(candidate_id))
+            if len(parent_ids) != 1:
+                continue
+            parent_id = parent_ids.pop()
+            parent = self._recognize_media(parent_meta, parent_id)
+            if not parent:
+                continue
+            try:
+                selected = self._select_wishlist_season(parent, expected_year, season_number)
+            except ValueError:
+                continue
+            matches[(parent_id, selected)] = parent
+        if len(matches) == 1:
+            (parent_id, season), parent = next(iter(matches.items()))
+            meta.begin_season = season
+            logger.info(f"续季映射校验成功：{title} => TMDB {parent_id} S{season:02d}")
+            return parent
+        return None
+
+    def _resolve_wishlist_media(self, douban_id: str, title: str):
+        info = self._media_chain.douban_info(doubanid=douban_id)
+        if not info or info.get("type") not in ("movie", "tv"):
+            raise ValueError("未能读取豆瓣条目的电影/电视剧类型")
+        meta = MetaInfo(title=title)
+        meta.type = MediaType.MOVIE if info["type"] == "movie" else MediaType.TV
+        year_match = re.search(r"(?:19|20)\d{2}", str(
+            info.get("year") or info.get("release_date") or info.get("first_air_date") or ""))
+        year = year_match.group(0) if year_match else ""
+        mapped = self._media_chain.convert_media_identity(
+            target_source=MediaSource.TMDB, media_source=MediaSource.Douban,
+            media_id=str(douban_id), mtype=meta.type,
+        ) or {}
+        tmdb_id = self._field(mapped, "id", "media_id", "tmdb_id")
+        preferred = mapped.get("season")
+        if preferred is not None:
+            meta.begin_season = int(preferred)
+        media = self._recognize_media(meta, tmdb_id) if tmdb_id else None
+        if media and media.type != meta.type:
+            raise ValueError("豆瓣与 TMDB 媒体类型不一致")
+        if meta.type == MediaType.TV:
+            episode_count = sum(len(episodes or []) for number, episodes in
+                                (getattr(media, "seasons", None) or {}).items() if int(number) > 0)
+            shell = (media and not media.imdb_id and not media.tvdb_id
+                     and not media.overview and episode_count <= 1)
+            if media and not shell:
+                try:
+                    meta.begin_season = self._select_wishlist_season(media, year, preferred)
+                except ValueError:
+                    media = None
+            if not media or shell:
+                media = self._resolve_wishlist_parent(title, meta, meta.type, expected_year=year)
+            if not media:
+                raise ValueError("TMDB 映射或目标季无法唯一确认，等待重试")
+        if not media:
+            raise ValueError("豆瓣 ID 未能转换为 TMDB 媒体身份")
+        meta.media_source = MediaSource.TMDB
+        meta.media_id = str(self._field(media, "media_id", "tmdb_id"))
+        return meta, media
+
+    def sync_wishlist(self):
+        """读取豆瓣想看 RSS，按豆瓣 ID 识别并自动创建订阅。"""
+        if not self._enable or not wishlist_lock.acquire(blocking=False):
+            return
+        try:
+            self._sync_wishlist()
+        finally:
+            wishlist_lock.release()
+
+    def _sync_wishlist(self):
+        users = [u.strip() for u in (self._wishlist_users or "").split(",") if u.strip()]
+        if not users:
+            logger.warn("豆瓣想看同步未运行：请配置豆瓣用户 ID")
+            return
+        history = self.get_data("wishlist_history") or {}
+        for user_id in users:
+            url = f"https://www.douban.com/feed/people/{user_id}/interests"
+            try:
+                results = self._rsshelper.parse(url, headers={"User-Agent": settings.USER_AGENT})
+            except Exception as err:
+                logger.error(f"读取豆瓣想看 RSS 失败（{user_id}）：{err}")
+                continue
+            if not results:
+                logger.warn(f"豆瓣用户 {user_id} 未返回 RSS 数据")
+                continue
+            for item in results:
+                title_text = str(item.get("title") or "")
+                if title_text[:2] != "想看":
+                    continue
+                title = title_text[2:].strip()
+                link = str(item.get("link") or "")
+                m = re.search(r"/subject/(\d+)", link)
+                douban_id = m.group(1) if m else ""
+                previous = history.get(douban_id) or {}
+                if not douban_id or previous.get("action") in ("exist", "subscribe"):
+                    continue
+                pubdate = item.get("pubdate")
+                if pubdate:
+                    try:
+                        if isinstance(pubdate, str):
+                            try:
+                                pubdate = datetime.fromisoformat(pubdate.replace("Z", "+00:00"))
+                            except ValueError:
+                                pubdate = parsedate_to_datetime(pubdate)
+                        if pubdate.tzinfo is None:
+                            pubdate = pubdate.replace(tzinfo=timezone.utc)
+                        if (previous.get("action") != "failed"
+                                and (datetime.now(timezone.utc) - pubdate).days > self._wishlist_days):
+                            continue
+                    except (TypeError, ValueError, AttributeError):
+                        logger.warn(f"豆瓣 RSS 日期无效，跳过：{title}")
+                        continue
+                try:
+                    meta, mediainfo = self._resolve_wishlist_media(douban_id, title)
+                    season = meta.begin_season if meta.type == MediaType.TV else None
+                    exists, _ = self.downloadchain.get_no_exists_info(meta=meta, mediainfo=mediainfo)
+                    action = "exist" if exists else "subscribe"
+                    subscribe_id = None
+                    if not exists:
+                        subscribe_id, error = self.subscribechain.add(
+                            title=mediainfo.title, year=mediainfo.year, mtype=mediainfo.type,
+                            media_source=MediaSource.TMDB, media_id=str(meta.media_id),
+                            season=season, exist_ok=True, username=self._wishlist_username,
+                        )
+                        if not subscribe_id:
+                            raise ValueError(error or "MoviePilot 未能创建订阅")
+                    resolved_source = getattr(mediainfo, "media_source", None) or MediaSource.TMDB
+                    history[douban_id] = {
+                        "title": title, "media_source": getattr(resolved_source, "value", resolved_source),
+                        "media_id": str(self._field(mediainfo, "media_id", "tmdb_id") or ""),
+                        "tmdbid": self._field(mediainfo, "tmdb_id", "media_id"),
+                        "season": season,
+                        "subscribe_id": subscribe_id,
+                        "user_id": user_id,
+                        "type": str(mediainfo.type.value), "action": action,
+                        "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                        "error": "",
+                    }
+                    season_label = f" S{season:02d}" if season else ""
+                    logger.info(f"豆瓣想看处理完成：{title} => TMDB {mediainfo.tmdb_id}{season_label} ({action})")
+                except Exception as err:
+                    history[douban_id] = {
+                        "title": title, "action": "failed",
+                        "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                        "error": str(err),
+                    }
+                    logger.error(f"豆瓣想看订阅失败 {title} [{douban_id}]：{err}")
+                self.save_data("wishlist_history", history)
+
     def get_form(self) -> Tuple[List[dict], Dict[str, Any]]:
         """Vue 模式下配置页由 dist 暴露的 Config 组件渲染，这里只返回默认配置模型。"""
         return [], {
@@ -525,6 +797,11 @@ class DouBanWatchLog(_PluginBase):
             "user": '',
             "exclude": '',
             "cookie": "",
+            "wishlist_enabled": False,
+            "wishlist_users": "",
+            "wishlist_username": "admin",
+            "wishlist_days": 7,
+            "wishlist_onlyonce": False,
             "pc_month": 3,
             "pc_num": 50,
             "mobile_month": 2,
@@ -716,7 +993,20 @@ class DouBanWatchLog(_PluginBase):
         return self._enable
 
     def stop_service(self):
-        pass
+        if self._wishlist_timer:
+            self._wishlist_timer.cancel()
+            self._wishlist_timer = None
+
+    def get_service(self) -> List[Dict[str, Any]]:
+        if self._enable and self._wishlist_enabled and self._wishlist_users.strip():
+            return [{
+                "id": "DouBanWatchLogWishlist",
+                "name": "豆瓣想看自动订阅",
+                "trigger": "interval",
+                "func": self.sync_wishlist,
+                "kwargs": {"minutes": 30},
+            }]
+        return []
 
     @staticmethod
     def get_command() -> List[Dict[str, Any]]:
@@ -730,6 +1020,13 @@ class DouBanWatchLog(_PluginBase):
                 "methods": ["GET"],
                 "auth": "bear",
                 "summary": "按月获取档案列表",
+            },
+            {
+                "path": "/wishlist-history",
+                "endpoint": self.api_wishlist_history,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "获取豆瓣想看同步记录",
             },
             {
                 "path": "/rate",
@@ -746,6 +1043,12 @@ class DouBanWatchLog(_PluginBase):
                 "summary": "手动标记为看过",
             },
         ]
+
+    def api_wishlist_history(self) -> schemas.Response:
+        history = self.get_data("wishlist_history") or {}
+        rows = [{"douban_id": key, **value} for key, value in history.items() if isinstance(value, dict)]
+        rows.sort(key=lambda row: row.get("time") or "", reverse=True)
+        return schemas.Response(success=True, data={"items": rows[:100]})
 
     def api_items(
         self,

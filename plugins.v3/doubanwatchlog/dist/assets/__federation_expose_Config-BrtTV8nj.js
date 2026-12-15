@@ -30,6 +30,11 @@ const defaults = {
   user: '',
   exclude: '',
   cookie: '',
+  wishlist_enabled: false,
+  wishlist_users: '',
+  wishlist_username: 'admin',
+  wishlist_days: 7,
+  wishlist_onlyonce: false,
   pc_month: 3,
   pc_num: 50,
   mobile_month: 2,
@@ -50,7 +55,7 @@ onMounted(() => {
 function save() {
   const payload = JSON.parse(JSON.stringify(local))
   // 数字字段保持数值，避免后端收到字符串
-  ;['threshold', 'pc_month', 'pc_num', 'mobile_month', 'mobile_num'].forEach(key => {
+  ;['threshold', 'pc_month', 'pc_num', 'mobile_month', 'mobile_num', 'wishlist_days'].forEach(key => {
     const parsed = Number(payload[key]);
     payload[key] = Number.isFinite(parsed) ? parsed : defaults[key];
   });
@@ -181,6 +186,93 @@ return (_ctx, _cache) => {
     }),
     _createVNode(_component_VRow, {
       dense: "",
+      class: "mt-3"
+    }, {
+      default: _withCtx(() => [
+        _createVNode(_component_VCol, {
+          cols: "12",
+          md: "4"
+        }, {
+          default: _withCtx(() => [
+            _createVNode(_component_VSwitch, {
+              modelValue: local.wishlist_enabled,
+              "onUpdate:modelValue": _cache[6] || (_cache[6] = $event => ((local.wishlist_enabled) = $event)),
+              label: "启用豆瓣想看自动订阅",
+              color: "primary",
+              "hide-details": "",
+              density: "comfortable"
+            }, null, 8, ["modelValue"])
+          ]),
+          _: 1
+        }),
+        _createVNode(_component_VCol, {
+          cols: "12",
+          md: "4"
+        }, {
+          default: _withCtx(() => [
+            _createVNode(_component_VSwitch, {
+              modelValue: local.wishlist_onlyonce,
+              "onUpdate:modelValue": _cache[7] || (_cache[7] = $event => ((local.wishlist_onlyonce) = $event)),
+              label: "保存后立即同步一次",
+              color: "primary",
+              "hide-details": "",
+              density: "comfortable"
+            }, null, 8, ["modelValue"])
+          ]),
+          _: 1
+        }),
+        _createVNode(_component_VCol, {
+          cols: "12",
+          md: "4"
+        }, {
+          default: _withCtx(() => [
+            _createVNode(_component_VTextField, {
+              modelValue: local.wishlist_days,
+              "onUpdate:modelValue": _cache[8] || (_cache[8] = $event => ((local.wishlist_days) = $event)),
+              label: "新条目回溯天数",
+              type: "number",
+              min: "1",
+              max: "90",
+              density: "compact",
+              variant: "outlined",
+              "hide-details": ""
+            }, null, 8, ["modelValue"])
+          ]),
+          _: 1
+        }),
+        _createVNode(_component_VCol, { cols: "12" }, {
+          default: _withCtx(() => [
+            _createVNode(_component_VTextField, {
+              modelValue: local.wishlist_users,
+              "onUpdate:modelValue": _cache[9] || (_cache[9] = $event => ((local.wishlist_users) = $event)),
+              label: "豆瓣用户 ID",
+              placeholder: "多个 ID 用英文逗号分隔",
+              density: "compact",
+              variant: "outlined",
+              "hide-details": ""
+            }, null, 8, ["modelValue"])
+          ]),
+          _: 1
+        }),
+        _createVNode(_component_VCol, { cols: "12" }, {
+          default: _withCtx(() => [
+            _createVNode(_component_VTextField, {
+              modelValue: local.wishlist_username,
+              "onUpdate:modelValue": _cache[10] || (_cache[10] = $event => ((local.wishlist_username) = $event)),
+              label: "订阅归属 MoviePilot 用户",
+              placeholder: "admin",
+              density: "compact",
+              variant: "outlined",
+              "hide-details": ""
+            }, null, 8, ["modelValue"])
+          ]),
+          _: 1
+        })
+      ]),
+      _: 1
+    }),
+    _createVNode(_component_VRow, {
+      dense: "",
       class: "mt-1"
     }, {
       default: _withCtx(() => [
@@ -188,7 +280,7 @@ return (_ctx, _cache) => {
           default: _withCtx(() => [
             _createVNode(_component_VTextField, {
               modelValue: local.cookie,
-              "onUpdate:modelValue": _cache[6] || (_cache[6] = $event => ((local.cookie) = $event)),
+              "onUpdate:modelValue": _cache[11] || (_cache[11] = $event => ((local.cookie) = $event)),
               label: "豆瓣 cookie",
               placeholder: "留空则每次从 cookiecloud 获取",
               density: "compact",
@@ -213,7 +305,7 @@ return (_ctx, _cache) => {
           default: _withCtx(() => [
             _createVNode(_component_VTextField, {
               modelValue: local.pc_month,
-              "onUpdate:modelValue": _cache[7] || (_cache[7] = $event => ((local.pc_month) = $event)),
+              "onUpdate:modelValue": _cache[12] || (_cache[12] = $event => ((local.pc_month) = $event)),
               label: "大屏幕显示月份数",
               placeholder: "默认 3 个月，最少两个月",
               density: "compact",
@@ -231,7 +323,7 @@ return (_ctx, _cache) => {
           default: _withCtx(() => [
             _createVNode(_component_VTextField, {
               modelValue: local.pc_num,
-              "onUpdate:modelValue": _cache[8] || (_cache[8] = $event => ((local.pc_num) = $event)),
+              "onUpdate:modelValue": _cache[13] || (_cache[13] = $event => ((local.pc_num) = $event)),
               label: "大屏幕每月最多显示数",
               placeholder: "50",
               density: "compact",
@@ -249,7 +341,7 @@ return (_ctx, _cache) => {
           default: _withCtx(() => [
             _createVNode(_component_VTextField, {
               modelValue: local.mobile_month,
-              "onUpdate:modelValue": _cache[9] || (_cache[9] = $event => ((local.mobile_month) = $event)),
+              "onUpdate:modelValue": _cache[14] || (_cache[14] = $event => ((local.mobile_month) = $event)),
               label: "小屏幕显示月份数",
               placeholder: "默认 2 个月，最少两个月",
               density: "compact",
@@ -267,7 +359,7 @@ return (_ctx, _cache) => {
           default: _withCtx(() => [
             _createVNode(_component_VTextField, {
               modelValue: local.mobile_num,
-              "onUpdate:modelValue": _cache[10] || (_cache[10] = $event => ((local.mobile_num) = $event)),
+              "onUpdate:modelValue": _cache[15] || (_cache[15] = $event => ((local.mobile_num) = $event)),
               label: "小屏幕每月最多显示数",
               placeholder: "15",
               density: "compact",
@@ -286,7 +378,14 @@ return (_ctx, _cache) => {
       variant: "tonal",
       density: "compact",
       class: "mt-3",
-      text: "需要开启媒体服务器的 webhook；豆瓣 cookie 建议通过 CookieCloud 同步，手动填写也可以（不异地登录有效期很久）。"
+      text: "想看同步读取豆瓣用户公开 RSS，无需 cookie；填写豆瓣个人主页 URL 中的用户 ID。每 30 分钟检查回溯天数内的新条目，成功处理后按豆瓣 ID 去重。失败记录仍在 RSS 中时会继续重试；RSS 只包含近期动态，无法拉取完整想看历史。订阅归属请填写实际存在的 MoviePilot 用户名。"
+    }),
+    _createVNode(_component_VAlert, {
+      type: "info",
+      variant: "tonal",
+      density: "compact",
+      class: "mt-2",
+      text: "TMDB 映射疑似空壳时，会尝试用续集标题匹配母剧和季号；季号、年份或集数信息无法唯一确认时会跳过并记录失败原因。"
     }),
     _createVNode(_component_VAlert, {
       type: "info",
@@ -298,9 +397,9 @@ return (_ctx, _cache) => {
     _createElementVNode("div", _hoisted_2, [
       _createVNode(_component_VBtn, {
         variant: "text",
-        onClick: _cache[11] || (_cache[11] = $event => (emit('close')))
+        onClick: _cache[16] || (_cache[16] = $event => (emit('close')))
       }, {
-        default: _withCtx(() => [...(_cache[12] || (_cache[12] = [
+        default: _withCtx(() => [...(_cache[17] || (_cache[17] = [
           _createTextVNode("取消", -1)
         ]))]),
         _: 1
@@ -309,7 +408,7 @@ return (_ctx, _cache) => {
         color: "primary",
         onClick: save
       }, {
-        default: _withCtx(() => [...(_cache[13] || (_cache[13] = [
+        default: _withCtx(() => [...(_cache[18] || (_cache[18] = [
           _createTextVNode("保存", -1)
         ]))]),
         _: 1
