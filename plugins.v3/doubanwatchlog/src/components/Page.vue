@@ -61,10 +61,6 @@ function toggle(group, index) {
   expanded.value[group.key] = !isOpen(group, index)
 }
 
-function refreshAll() {
-  load(true)
-}
-
 async function load(reset = false) {
   if (reset) {
     page.value = 1
@@ -148,7 +144,7 @@ watch(keyword, () => {
   searchTimer = setTimeout(() => load(true), 350)
 })
 
-onMounted(() => { load(true) })
+onMounted(() => load(true))
 </script>
 
 <template>
@@ -175,7 +171,7 @@ onMounted(() => { load(true) })
         variant="text"
         size="small"
         :loading="loading"
-        @click="refreshAll"
+        @click="load(true)"
       />
     </div>
 

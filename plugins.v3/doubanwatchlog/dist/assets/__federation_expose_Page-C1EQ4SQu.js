@@ -110,10 +110,6 @@ function toggle(group, index) {
   expanded.value[group.key] = !isOpen(group, index);
 }
 
-function refreshAll() {
-  load(true);
-}
-
 async function load(reset = false) {
   if (reset) {
     page.value = 1;
@@ -197,7 +193,7 @@ watch(keyword, () => {
   searchTimer = setTimeout(() => load(true), 350);
 });
 
-onMounted(() => { load(true); });
+onMounted(() => load(true));
 
 return (_ctx, _cache) => {
   const _component_VChip = _resolveComponent("VChip");
@@ -221,7 +217,7 @@ return (_ctx, _cache) => {
   }, {
     default: _withCtx(() => [
       _createElementVNode("div", _hoisted_1, [
-        _cache[3] || (_cache[3] = _createElementVNode("div", { class: "text-h6" }, "豆瓣档案", -1)),
+        _cache[4] || (_cache[4] = _createElementVNode("div", { class: "text-h6" }, "豆瓣档案", -1)),
         _createVNode(_component_VChip, {
           color: unrated.value ? 'warning' : 'success',
           variant: "tonal",
@@ -259,7 +255,7 @@ return (_ctx, _cache) => {
           variant: "text",
           size: "small",
           loading: loading.value,
-          onClick: refreshAll
+          onClick: _cache[1] || (_cache[1] = $event => (load(true)))
         }, null, 8, ["loading"])
       ]),
       (loading.value)
@@ -407,7 +403,7 @@ return (_ctx, _cache) => {
                                         size: "18",
                                         class: _normalizeClass(["star-icon", { 'star-disabled': pending.value === item.title }]),
                                         onMouseenter: $event => (hoverValue(item, star)),
-                                        onMouseleave: _cache[1] || (_cache[1] = $event => (hovered.value = { title: '', value: 0 })),
+                                        onMouseleave: _cache[2] || (_cache[2] = $event => (hovered.value = { title: '', value: 0 })),
                                         onClick: $event => (submit(group, item, star))
                                       }, null, 8, ["icon", "color", "class", "onMouseenter", "onClick"])
                                     }), 64)),
@@ -450,7 +446,7 @@ return (_ctx, _cache) => {
               loading: loading.value,
               onClick: loadMore
             }, {
-              default: _withCtx(() => [...(_cache[4] || (_cache[4] = [
+              default: _withCtx(() => [...(_cache[5] || (_cache[5] = [
                 _createTextVNode(" 加载更早的月份 ", -1)
               ]))]),
               _: 1
@@ -459,7 +455,7 @@ return (_ctx, _cache) => {
         : _createCommentVNode("", true),
       _createVNode(_component_VSnackbar, {
         modelValue: snackbar.value.show,
-        "onUpdate:modelValue": _cache[2] || (_cache[2] = $event => ((snackbar.value.show) = $event)),
+        "onUpdate:modelValue": _cache[3] || (_cache[3] = $event => ((snackbar.value.show) = $event)),
         color: snackbar.value.color,
         timeout: "2400",
         location: "bottom"
@@ -476,6 +472,6 @@ return (_ctx, _cache) => {
 }
 
 };
-const Page = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-8d087a01"]]);
+const Page = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-f4050324"]]);
 
 export { Page as default };

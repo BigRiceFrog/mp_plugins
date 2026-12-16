@@ -17,10 +17,9 @@ const defaults = {
   cookie: '',
   wishlist_enabled: false,
   wishlist_users: '',
-  wishlist_username: 'admin',
   wishlist_days: 7,
-  wishlist_cron: '0 */6 * * *',
   wishlist_onlyonce: false,
+  wishlist_cron: '0 */6 * * *',
   pc_month: 3,
   pc_num: 50,
   mobile_month: 2,
@@ -45,6 +44,7 @@ function save() {
     const parsed = Number(payload[key])
     payload[key] = Number.isFinite(parsed) ? parsed : defaults[key]
   })
+  payload.wishlist_cron = String(payload.wishlist_cron || '').trim() || defaults.wishlist_cron
   emit('save', payload)
 }
 </script>
@@ -105,16 +105,13 @@ function save() {
         <VSwitch v-model="local.wishlist_onlyonce" label="保存后立即同步一次" color="primary" hide-details density="comfortable" />
       </VCol>
       <VCol cols="12" md="4">
-        <VTextField v-model="local.wishlist_days" label="新条目回溯天数" type="number" min="1" max="90" density="compact" variant="outlined" hide-details />
+        <VTextField v-model="local.wishlist_days" label="首次同步回溯天数" type="number" min="1" max="90" density="compact" variant="outlined" hide-details />
       </VCol>
-      <VCol cols="12">
+      <VCol cols="12" md="8">
         <VTextField v-model="local.wishlist_users" label="豆瓣用户 ID" placeholder="多个 ID 用英文逗号分隔" density="compact" variant="outlined" hide-details />
       </VCol>
-      <VCol cols="12" md="6">
-        <VTextField v-model="local.wishlist_username" label="订阅归属 MoviePilot 用户" placeholder="admin" density="compact" variant="outlined" hide-details />
-      </VCol>
-      <VCol cols="12" md="6">
-        <VTextField v-model="local.wishlist_cron" label="想看同步计划（5 段 cron）" placeholder="0 */6 * * *" density="compact" variant="outlined" hide-details />
+      <VCol cols="12" md="4">
+        <VTextField v-model="local.wishlist_cron" label="定时同步 Cron 表达式" placeholder="默认 0 */6 * * *（每 6 小时）" density="compact" variant="outlined" hide-details />
       </VCol>
     </VRow>
 
@@ -183,7 +180,7 @@ function save() {
       variant="tonal"
       density="compact"
       class="mt-3"
-      text="想看同步读取豆瓣用户公开 RSS，无需 cookie；填写豆瓣个人主页 URL 中的用户 ID。按下方 5 段 cron 计划检查回溯天数内的新条目，默认每 6 小时一次。成功处理后按豆瓣 ID 去重；失败记录仍在 RSS 中时会继续重试，并通过 MoviePilot 消息渠道推送失败原因。RSS 只包含近期动态，无法拉取完整想看历史。订阅归属请填写实际存在的 MoviePilot 用户名。"
+      text="想看同步读取豆瓣用户 RSS，无需 cookie；填写豆瓣个人主页 URL 中的用户 ID。首次同步只处理回溯天数内的新条目，之后按 Cron 表达式定时检查（5 段：分 时 日 月 周，默认 0 */6 * * * 即每 6 小时一次，按服务器时区）。已处理记录按豆瓣 ID 去重，识别失败条目会在后续周期重试。"
     />
     <VAlert
       type="info"
