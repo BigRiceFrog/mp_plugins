@@ -49,7 +49,7 @@ class DouBanWatchLog(_PluginBase):
     # 插件图标
     plugin_icon = "douban.png"
     # 插件版本
-    plugin_version = "1.1.3"
+    plugin_version = "1.1.4"
     # 插件作者
     plugin_author = "BigRiceFrog"
     # 作者主页
@@ -877,6 +877,91 @@ class DouBanWatchLog(_PluginBase):
         meta.media_id = str(self._field(media, "media_id", "tmdb_id"))
         return meta, media
 
+    def _wishlist_subscribe_plans(self, douban_id: str, title: str):
+        """
+        生成一个想看条目的全部可尝试订阅方案 [(meta, media, season), ...]。
+
+        按与原季号识别一致的优先级排列：
+          1) solid 候选媒体的显式季号 / 标题季号 / 篇章名匹配季号；
+          2) 所有候选媒体的首播年份兜底季号。
+        每个 (媒体 ID, 季号) 组合只保留一次。电影只有一个方案（季号为 None）。
+        当剧集季号无法唯一确认时返回空列表，由调用方记为失败并推送。
+        """
+        info = self._media_chain.douban_info(doubanid=douban_id)
+        if not info or info.get("type") not in ("movie", "tv"):
+            raise ValueError("未能读取豆瓣条目的电影/电视剧类型")
+        mtype = MediaType.MOVIE if info.get("type") == "movie" else MediaType.TV
+        year_match = re.search(r"(?:19|20)\d{2}", str(
+            info.get("year") or info.get("release_date") or info.get("first_air_date") or ""))
+        year = year_match.group(0) if year_match else ""
+
+        mapped = self._media_chain.convert_media_identity(
+            target_source=MediaSource.TMDB, media_source=MediaSource.Douban,
+            media_id=str(douban_id), mtype=mtype,
+        ) or {}
+        tmdb_id = self._field(mapped, "id", "media_id", "tmdb_id")
+        preferred = mapped.get("season")
+        if preferred is not None:
+            try:
+                preferred = int(preferred)
+            except (TypeError, ValueError):
+                preferred = None
+
+        base_meta = MetaInfo(title=title)
+        base_meta.type = mtype
+        direct_media = self._recognize_media(base_meta, tmdb_id) if tmdb_id else None
+        if direct_media and direct_media.type != mtype:
+            raise ValueError("豆瓣与 TMDB 媒体类型不一致")
+
+        plans = []
+        seen = set()
+
+        def add(media, season):
+            media_id = str(self._field(media, "media_id", "tmdb_id") or "")
+            key = (media_id, int(season) if season is not None else 0)
+            if not media_id or key in seen:
+                return
+            seen.add(key)
+            plan_meta = MetaInfo(title=title)
+            plan_meta.type = mtype
+            if season is not None:
+                plan_meta.begin_season = int(season)
+            plan_meta.media_source = MediaSource.TMDB
+            plan_meta.media_id = media_id
+            plans.append((plan_meta, media, int(season) if season is not None else None))
+
+        if mtype == MediaType.MOVIE:
+            if direct_media:
+                add(direct_media, None)
+            return plans
+
+        candidates = self._wishlist_candidates(title, direct_media, MediaType.TV, year)
+        explicit = self._season_number_from_title(title)
+        has_solid = any(not self._is_shell(candidate[0]) for candidate in candidates)
+
+        for media, kind, parent_name in candidates:
+            if has_solid and self._is_shell(media):
+                continue
+            seasons = {int(k) for k in (getattr(media, "seasons", {}) or {}).keys()
+                       if str(k).isdigit() and int(k) > 0}
+            if not seasons:
+                continue
+            parent_hint = parent_name or (getattr(media, "title", "") if kind == "direct" else "")
+            keyword = self._chapter_keyword(title, parent_hint)
+            for season in (preferred, explicit,
+                           self._match_season_by_chapter(media, keyword, preferred)):
+                if season is not None and int(season) in seasons:
+                    add(media, int(season))
+        for media, _kind, _parent_name in candidates:
+            seasons = {int(k) for k in (getattr(media, "seasons", {}) or {}).keys()
+                       if str(k).isdigit() and int(k) > 0}
+            if not seasons:
+                continue
+            season = self._year_season(media, year, preferred)
+            if season is not None and int(season) in seasons:
+                add(media, int(season))
+        return plans
+
     @staticmethod
     def _normalize_wishlist_cron(value) -> str:
         """校验豆瓣想看同步的 Cron 表达式；为空或无效时回退默认值（每 6 小时一次）。"""
@@ -938,55 +1023,78 @@ class DouBanWatchLog(_PluginBase):
                             continue
                     except (TypeError, ValueError):
                         pass
+                # 生成全部可尝试方案，逐个尝试；任一成功即停止，全部失败才记录失败并推送
+                errors = []
                 try:
-                    meta, mediainfo = self._resolve_wishlist_media(douban_id, title)
-                    season = getattr(meta, "begin_season", None)
-                    seasons = getattr(mediainfo, "seasons", {}) or {}
-                    if (mediainfo.type == MediaType.TV and season is not None
-                            and season not in seasons and str(season) not in seasons):
-                        resolved_id = self._field(mediainfo, "media_id", "tmdb_id")
-                        raise ValueError(f"TMDB {resolved_id} 不含第 {season} 季")
-                    exists, _ = self.downloadchain.get_no_exists_info(meta=meta, mediainfo=mediainfo)
-                    action = "exist" if exists else "subscribe"
-                    if not exists:
-                        if settings.VERSION_FLAG == "v3":
-                            import asyncio
-                            subscribe_result = asyncio.run(self.subscribechain.async_add(
-                                mediainfo=mediainfo, season=season, username="豆瓣想看", exist_ok=True,
-                            ))
-                            if isinstance(subscribe_result, tuple) and len(subscribe_result) > 1 and subscribe_result[1]:
-                                raise ValueError(str(subscribe_result[1]))
-                        else:
-                            self.subscribechain.add(title=mediainfo.title, year=mediainfo.year, mtype=mediainfo.type,
-                                                    tmdbid=mediainfo.tmdb_id, season=season, exist_ok=True,
-                                                    username="豆瓣想看")
-                    resolved_source = getattr(mediainfo, "media_source", None) or MediaSource.TMDB
-                    history[douban_id] = {
-                        "title": title, "media_source": getattr(resolved_source, "value", resolved_source),
-                        "media_id": str(self._field(mediainfo, "media_id", "tmdb_id") or ""),
-                        "tmdbid": self._field(mediainfo, "tmdb_id", "media_id"),
-                        "season": season,
-                        "type": str(mediainfo.type.value), "action": action,
-                        "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                        "error": "",
-                    }
-                    season_label = f" S{season:02d}" if season else ""
-                    logger.info(f"豆瓣想看处理完成：{title} => TMDB {mediainfo.tmdb_id}{season_label} ({action})")
+                    plans = self._wishlist_subscribe_plans(douban_id, title)
                 except Exception as err:
+                    plans = []
+                    errors.append(str(err))
+                if not plans and not errors:
+                    errors.append("TMDB 映射或目标季无法唯一确认，等待重试")
+
+                succeeded = False
+                action = None
+                for meta, mediainfo, season in plans:
+                    try:
+                        seasons = getattr(mediainfo, "seasons", {}) or {}
+                        if (mediainfo.type == MediaType.TV and season is not None
+                                and season not in seasons and str(season) not in seasons):
+                            resolved_id = self._field(mediainfo, "media_id", "tmdb_id")
+                            raise ValueError(f"TMDB {resolved_id} 不含第 {season} 季")
+                        exists, _ = self.downloadchain.get_no_exists_info(meta=meta, mediainfo=mediainfo)
+                        this_action = "exist" if exists else "subscribe"
+                        if not exists:
+                            if settings.VERSION_FLAG == "v3":
+                                import asyncio
+                                subscribe_result = asyncio.run(self.subscribechain.async_add(
+                                    mediainfo=mediainfo, season=season, username="豆瓣想看", exist_ok=True,
+                                ))
+                                if isinstance(subscribe_result, tuple) and len(subscribe_result) > 1 and subscribe_result[1]:
+                                    raise ValueError(str(subscribe_result[1]))
+                            else:
+                                self.subscribechain.add(title=mediainfo.title, year=mediainfo.year,
+                                                        mtype=mediainfo.type, tmdbid=mediainfo.tmdb_id,
+                                                        season=season, exist_ok=True, username="豆瓣想看")
+                        resolved_source = getattr(mediainfo, "media_source", None) or MediaSource.TMDB
+                        history[douban_id] = {
+                            "title": title, "media_source": getattr(resolved_source, "value", resolved_source),
+                            "media_id": str(self._field(mediainfo, "media_id", "tmdb_id") or ""),
+                            "tmdbid": self._field(mediainfo, "tmdb_id", "media_id"),
+                            "season": season,
+                            "type": str(mediainfo.type.value), "action": this_action,
+                            "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                            "error": "",
+                        }
+                        season_label = f" S{season:02d}" if season else ""
+                        logger.info(f"豆瓣想看处理完成：{title} => TMDB "
+                                    f"{self._field(mediainfo, 'tmdb_id', 'media_id')}{season_label} ({this_action})")
+                        succeeded = True
+                        action = this_action
+                        break
+                    except Exception as plan_err:
+                        season_label = f" S{season:02d}" if season else ""
+                        media_id = self._field(mediainfo, "media_id", "tmdb_id")
+                        errors.append(f"TMDB {media_id}{season_label}：{plan_err}")
+                        logger.warn(f"豆瓣想看方案失败 {title} [TMDB {media_id}{season_label}]：{plan_err}")
+
+                if not succeeded:
+                    err = "；".join(dict.fromkeys(errors)) or "未知错误"
                     previous = history.get(douban_id) or {}
                     history[douban_id] = {
                         "title": title, "action": "failed",
                         "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                        "error": str(err),
+                        "error": err,
                     }
                     logger.error(f"豆瓣想看订阅失败 {title} [{douban_id}]：{err}")
                     # 仅在首次失败或失败原因变化时推送，避免每个同步周期重复刷屏
-                    if previous.get("action") != "failed" or previous.get("error") != str(err):
+                    if previous.get("action") != "failed" or previous.get("error") != err:
                         try:
                             self.post_message(
                                 title="【豆瓣想看订阅失败】",
                                 text=(f"{title}\n失败原因：{err}\n"
                                       f"豆瓣链接：https://movie.douban.com/subject/{douban_id}/\n"
+                                      f"本轮已尝试所有可识别的订阅方案均失败，"
                                       f"将在下个同步周期自动重试，TMDB 补录后将自动成功。"),
                                 mtype=NotificationType.Plugin,
                             )
