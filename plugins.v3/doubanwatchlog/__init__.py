@@ -1,4 +1,5 @@
 import threading
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Dict, Any, Optional, Tuple, List
@@ -9,7 +10,7 @@ from app import schemas
 from app.chain.media import MediaChain
 from app.chain.download import DownloadChain
 from app.chain.subscribe import SubscribeChain
-from app.sdk.network import RssHelper
+from app.sdk.network import RequestUtils
 from app.sdk.config import settings
 from app.sdk.events import eventmanager, Event
 from app.sdk.media import MetaInfo
@@ -49,7 +50,7 @@ class DouBanWatchLog(_PluginBase):
     # 插件图标
     plugin_icon = "douban.png"
     # 插件版本
-    plugin_version = "1.1.5"
+    plugin_version = "1.1.6"
     # 插件作者
     plugin_author = "BigRiceFrog"
     # 作者主页
@@ -99,7 +100,6 @@ class DouBanWatchLog(_PluginBase):
             self._wishlist_days = 7
         self._wishlist_onlyonce = config.get("wishlist_onlyonce", False)
         self._wishlist_cron = self._normalize_wishlist_cron(config.get("wishlist_cron"))
-        self._rsshelper = RssHelper()
         self._media_chain = MediaChain()
         self.downloadchain = DownloadChain()
         self.subscribechain = SubscribeChain()
@@ -991,6 +991,45 @@ class DouBanWatchLog(_PluginBase):
             logger.warn(f"豆瓣想看定时同步 Cron 表达式无效：{cron}（{err}），已回退默认 {DEFAULT_WISHLIST_CRON}")
             return DEFAULT_WISHLIST_CRON
 
+    @staticmethod
+    def _fetch_douban_rss(url: str) -> List[Dict[str, Any]]:
+        """
+        抓取并解析豆瓣 RSS，返回与宿主 RssHelper.parse 同构的条目列表。
+
+        豆瓣 RSS 在 MoviePilot 的 RssHelper 链路里会于定时线程中超时返回空，
+        这里改用插件自有的 RequestUtils + 标准库 XML 解析，不依赖宿主 RSS 栈。
+        pubdate 归一化为 ISO 字符串，供下游 7 天窗口过滤使用。
+        """
+        response = RequestUtils(headers={"User-Agent": settings.USER_AGENT}).get_res(url)
+        if response is None or getattr(response, "status_code", None) != 200:
+            return []
+        results: List[Dict[str, Any]] = []
+        try:
+            root = ET.fromstring(response.content)
+        except Exception as err:
+            logger.warn(f"解析豆瓣 RSS XML 失败：{err}")
+            return []
+        dc_date = "{http://purl.org/dc/elements/1.1/}date"
+        for item in root.findall("./channel/item"):
+            pubdate_raw = (item.findtext("pubDate")
+                           or item.findtext(dc_date)
+                           or item.findtext("pubdate") or "")
+            pubdate = ""
+            if pubdate_raw:
+                try:
+                    parsed = parsedate_to_datetime(pubdate_raw)
+                    if parsed is not None:
+                        pubdate = parsed.isoformat()
+                except (TypeError, ValueError):
+                    pubdate = ""
+            results.append({
+                "title": item.findtext("title") or "",
+                "link": item.findtext("link") or "",
+                "description": item.findtext("description") or "",
+                "pubdate": pubdate,
+            })
+        return results
+
     def sync_wishlist(self):
         """读取豆瓣想看 RSS，按豆瓣 ID 识别并自动创建订阅。"""
         if not self._enable or not wishlist_lock.acquire(blocking=False):
@@ -1009,10 +1048,7 @@ class DouBanWatchLog(_PluginBase):
         for user_id in users:
             url = f"https://www.douban.com/feed/people/{user_id}/interests"
             try:
-                if hasattr(settings, "VERSION_FLAG"):
-                    results = self._rsshelper.parse(url, headers={"User-Agent": settings.USER_AGENT})
-                else:
-                    results = self._rsshelper.parse(url)
+                results = self._fetch_douban_rss(url)
             except Exception as err:
                 logger.error(f"读取豆瓣想看 RSS 失败（{user_id}）：{err}")
                 continue
@@ -1063,13 +1099,25 @@ class DouBanWatchLog(_PluginBase):
                         exists, _ = self.downloadchain.get_no_exists_info(meta=meta, mediainfo=mediainfo)
                         this_action = "exist" if exists else "subscribe"
                         if not exists:
+                            import asyncio
                             if settings.VERSION_FLAG == "v3":
-                                import asyncio
+                                # v3.3.5+ 的 async_add 强制要求 title/year 位置参数，
+                                # 且支持 media_source + media_id 精确定位，避免重新识别偏差。
+                                resolved_media_source = getattr(mediainfo, "media_source", None) or MediaSource.TMDB
+                                resolved_media_id = str(self._field(mediainfo, "media_id", "tmdb_id") or "")
                                 subscribe_result = asyncio.run(self.subscribechain.async_add(
-                                    mediainfo=mediainfo, season=season, username="豆瓣想看", exist_ok=True,
+                                    title=mediainfo.title, year=str(mediainfo.year or ""),
+                                    mtype=mediainfo.type, season=season,
+                                    media_source=resolved_media_source, media_id=resolved_media_id,
+                                    username="豆瓣想看", exist_ok=True,
                                 ))
-                                if isinstance(subscribe_result, tuple) and len(subscribe_result) > 1 and subscribe_result[1]:
-                                    raise ValueError(str(subscribe_result[1]))
+                                # 新签名返回 (subscribe_id, message)：id 为 None 才算失败，
+                                # 第二项在成功时是「新增订阅成功」等提示，不能当错误抛出。
+                                if isinstance(subscribe_result, tuple):
+                                    sub_id = subscribe_result[0] if subscribe_result else None
+                                    if sub_id is None:
+                                        err_msg = str(subscribe_result[1]) if len(subscribe_result) > 1 and subscribe_result[1] else "订阅失败"
+                                        raise ValueError(err_msg)
                             else:
                                 self.subscribechain.add(title=mediainfo.title, year=mediainfo.year,
                                                         mtype=mediainfo.type, tmdbid=mediainfo.tmdb_id,
