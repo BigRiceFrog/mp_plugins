@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Dict, Any, Optional, Tuple, List
 
+from apscheduler.triggers.cron import CronTrigger
 from fastapi import Query
 
 from app import schemas
@@ -16,7 +17,7 @@ from app.sdk.media import MetaInfo
 from app.plugins import _PluginBase
 from app.plugins.doubanwatchlog.DoubanHelper import DoubanHelper
 from app.schemas import WebhookEventInfo, MediaInfo
-from app.schemas.types import EventType, MediaSource, MediaType
+from app.schemas.types import EventType, MediaSource, MediaType, MessageType
 import re
 from app.sdk.logging import logger
 
@@ -68,6 +69,7 @@ class DouBanWatchLog(_PluginBase):
     _wishlist_users = ""
     _wishlist_username = "admin"
     _wishlist_days = 7
+    _wishlist_cron = "0 */6 * * *"
     _wishlist_onlyonce = False
     _wishlist_timer = None
 
@@ -90,6 +92,12 @@ class DouBanWatchLog(_PluginBase):
         self._wishlist_enabled = config.get("wishlist_enabled", False)
         self._wishlist_users = config.get("wishlist_users") or ""
         self._wishlist_username = str(config.get("wishlist_username") or "admin").strip()
+        self._wishlist_cron = str(config.get("wishlist_cron") or "0 */6 * * *").strip()
+        try:
+            CronTrigger.from_crontab(self._wishlist_cron)
+        except (ValueError, TypeError) as err:
+            logger.warn(f"豆瓣想看 cron 表达式无效，改用默认值 0 */6 * * *：{err}")
+            self._wishlist_cron = "0 */6 * * *"
         try:
             self._wishlist_days = max(1, min(90, int(config.get("wishlist_days") or 7)))
         except (TypeError, ValueError):
@@ -604,15 +612,35 @@ class DouBanWatchLog(_PluginBase):
                       if (preferred is None or number == preferred)
                       and (not expected_year or years.get(number) == expected_year)]
         if len(candidates) != 1:
-            raise ValueError("豆瓣年份、TMDB 季号和集数未能唯一匹配")
+            season_details = ", ".join(
+                f"S{number:02d}（年份 {years.get(number) or '未知'}，{len(seasons[number])} 集）"
+                for number in sorted(seasons)
+            )
+            criteria = []
+            if preferred is not None:
+                criteria.append(f"映射季号 S{preferred:02d}")
+            if expected_year:
+                criteria.append(f"首播年份 {expected_year}")
+            criteria_text = "、".join(criteria) or "可订阅季集信息"
+            if not candidates:
+                raise ValueError(
+                    f"没有季符合{criteria_text}；TMDB 可用季为：{season_details}"
+                )
+            raise ValueError(
+                f"符合{criteria_text}的季不唯一（{', '.join(f'S{number:02d}' for number in candidates)}）；"
+                f"TMDB 季信息：{season_details}"
+            )
         return candidates[0]
 
-    def _resolve_wishlist_parent(self, title: str, meta: MetaInfo, mtype, expected_year: str = ""):
+    def _resolve_wishlist_parent(self, title: str, meta: MetaInfo, mtype, expected_year: str = "", failures=None):
         """搜索唯一精确同名母剧，并核对续季的年份和集数。"""
+        reasons = failures if failures is not None else []
         if not re.fullmatch(r"(?:19|20)\d{2}", expected_year):
+            reasons.append(f"豆瓣条目没有有效的四位首播年份（当前值：{expected_year or '空'}）")
             return None
         season_number = self._season_number_from_title(title)
         if season_number is not None and not 2 <= season_number <= 20:
+            reasons.append(f"标题解析出的季号为第 {season_number} 季，超出自动匹配范围（第 2–20 季）")
             return None
         roots = []
         if season_number:
@@ -622,11 +650,18 @@ class DouBanWatchLog(_PluginBase):
         if "之" in title:
             roots.append(title.split("之", 1)[0].strip())
         roots = list(dict.fromkeys(root for root in roots if root and root != title))
+        if not roots:
+            reasons.append("标题中没有可识别的续季编号或“之”分季标记，无法推导母剧名")
+            return None
         matches = {}
         for root in roots:
             parent_meta = MetaInfo(root)
             parent_meta.type = mtype
-            candidates = self._media_chain.search_medias(meta=parent_meta, media_source=MediaSource.TMDB)
+            try:
+                candidates = self._media_chain.search_medias(meta=parent_meta, media_source=MediaSource.TMDB)
+            except Exception as err:
+                reasons.append(f"按母剧名“{root}”搜索 TMDB 失败：{err}")
+                continue
             parent_ids = set()
             compact_root = "".join(character for character in root.casefold() if character.isalnum())
             for candidate in candidates or []:
@@ -640,15 +675,21 @@ class DouBanWatchLog(_PluginBase):
                 candidate_id = self._field(candidate, "media_id", "tmdb_id", "id")
                 if compact_root in normalized and candidate_id:
                     parent_ids.add(str(candidate_id))
-            if len(parent_ids) != 1:
+            if not parent_ids:
+                reasons.append(f"TMDB 搜索母剧“{root}”没有返回精确同名的电视剧")
+                continue
+            if len(parent_ids) > 1:
+                reasons.append(f"TMDB 中母剧“{root}”有多个精确匹配条目：{', '.join(sorted(parent_ids))}")
                 continue
             parent_id = parent_ids.pop()
             parent = self._recognize_media(parent_meta, parent_id)
             if not parent:
+                reasons.append(f"TMDB 母剧“{root}”对应 ID {parent_id} 无法读取剧集及季集详情")
                 continue
             try:
                 selected = self._select_wishlist_season(parent, expected_year, season_number)
-            except ValueError:
+            except (ValueError, TypeError, KeyError) as err:
+                reasons.append(f"母剧“{root}”（TMDB {parent_id}）季号/年份/集数校验失败：{err}")
                 continue
             matches[(parent_id, selected)] = parent
         if len(matches) == 1:
@@ -656,12 +697,17 @@ class DouBanWatchLog(_PluginBase):
             meta.begin_season = season
             logger.info(f"续季映射校验成功：{title} => TMDB {parent_id} S{season:02d}")
             return parent
+        if len(matches) > 1:
+            reasons.append("多个母剧与季号都符合豆瓣年份和集数，无法唯一确定")
+        elif not reasons:
+            reasons.append("没有找到同时符合标题、首播年份和集数的母剧季")
         return None
 
     def _resolve_wishlist_media(self, douban_id: str, title: str):
+        """按豆瓣 ID 识别 TMDB，并返回能唯一验证的媒体及季信息。"""
         info = self._media_chain.douban_info(doubanid=douban_id)
         if not info or info.get("type") not in ("movie", "tv"):
-            raise ValueError("未能读取豆瓣条目的电影/电视剧类型")
+            raise ValueError(f"豆瓣 ID {douban_id} 未返回有效的电影/电视剧类型")
         meta = MetaInfo(title=title)
         meta.type = MediaType.MOVIE if info["type"] == "movie" else MediaType.TV
         year_match = re.search(r"(?:19|20)\d{2}", str(
@@ -677,23 +723,37 @@ class DouBanWatchLog(_PluginBase):
             meta.begin_season = int(preferred)
         media = self._recognize_media(meta, tmdb_id) if tmdb_id else None
         if media and media.type != meta.type:
-            raise ValueError("豆瓣与 TMDB 媒体类型不一致")
+            raise ValueError(f"豆瓣条目类型为 {meta.type.value}，TMDB {tmdb_id} 类型为 {media.type.value}")
         if meta.type == MediaType.TV:
+            reasons = []
+            if not tmdb_id:
+                reasons.append("豆瓣 ID 转换没有返回 TMDB ID")
+            elif not media:
+                reasons.append(f"TMDB ID {tmdb_id} 未能读取剧集详情")
             episode_count = sum(len(episodes or []) for number, episodes in
-                                (getattr(media, "seasons", None) or {}).items() if int(number) > 0)
+                                (getattr(media, "seasons", None) or {}).items() if str(number).isdigit() and int(number) > 0) if media else 0
             shell = (media and not media.imdb_id and not media.tvdb_id
                      and not media.overview and episode_count <= 1)
-            if media and not shell:
+            if shell:
+                reasons.append(f"映射到 TMDB {tmdb_id}，但该条目缺少 IMDb/TVDB 编号和简介且只有 {episode_count} 集，判为疑似空壳")
+            elif media:
                 try:
                     meta.begin_season = self._select_wishlist_season(media, year, preferred)
-                except ValueError:
+                except (ValueError, TypeError, KeyError) as err:
+                    reasons.append(f"映射到 TMDB {tmdb_id}，但季集校验失败：{err}")
                     media = None
             if not media or shell:
-                media = self._resolve_wishlist_parent(title, meta, meta.type, expected_year=year)
+                parent_reasons = []
+                media = self._resolve_wishlist_parent(title, meta, meta.type, expected_year=year,
+                                                      failures=parent_reasons)
+                if not media:
+                    reasons.extend(parent_reasons)
             if not media:
-                raise ValueError("TMDB 映射或目标季无法唯一确认，等待重试")
+                raise ValueError("；".join(reasons) or "无法唯一确认 TMDB 母剧和目标季")
         if not media:
-            raise ValueError("豆瓣 ID 未能转换为 TMDB 媒体身份")
+            if not tmdb_id:
+                raise ValueError(f"豆瓣 ID {douban_id} 转换没有返回 TMDB ID")
+            raise ValueError(f"TMDB ID {tmdb_id} 未能读取媒体详情")
         meta.media_source = MediaSource.TMDB
         meta.media_id = str(self._field(media, "media_id", "tmdb_id"))
         return meta, media
@@ -706,6 +766,19 @@ class DouBanWatchLog(_PluginBase):
             self._sync_wishlist()
         finally:
             wishlist_lock.release()
+
+    def _notify_wishlist_failure(self, title: str, douban_id: str, reason: str) -> None:
+        """把豆瓣想看订阅失败详情推送到 MoviePilot 已启用的通知渠道。"""
+        try:
+            self.post_message(
+                channel=None,
+                mtype=MessageType.Plugin,
+                title=f"豆瓣想看订阅失败：{title}",
+                text=f"豆瓣条目：{title}（ID {douban_id}）\n失败原因：{reason}",
+                save_history=True,
+            )
+        except Exception as err:
+            logger.error(f"推送豆瓣想看失败通知失败 {title} [{douban_id}]：{err}")
 
     def _sync_wishlist(self):
         users = [u.strip() for u in (self._wishlist_users or "").split(",") if u.strip()]
@@ -785,6 +858,7 @@ class DouBanWatchLog(_PluginBase):
                         "error": str(err),
                     }
                     logger.error(f"豆瓣想看订阅失败 {title} [{douban_id}]：{err}")
+                    self._notify_wishlist_failure(title, douban_id, str(err))
                 self.save_data("wishlist_history", history)
 
     def get_form(self) -> Tuple[List[dict], Dict[str, Any]]:
@@ -801,6 +875,7 @@ class DouBanWatchLog(_PluginBase):
             "wishlist_users": "",
             "wishlist_username": "admin",
             "wishlist_days": 7,
+            "wishlist_cron": "0 */6 * * *",
             "wishlist_onlyonce": False,
             "pc_month": 3,
             "pc_num": 50,
@@ -1002,9 +1077,9 @@ class DouBanWatchLog(_PluginBase):
             return [{
                 "id": "DouBanWatchLogWishlist",
                 "name": "豆瓣想看自动订阅",
-                "trigger": "interval",
+                "trigger": CronTrigger.from_crontab(self._wishlist_cron),
                 "func": self.sync_wishlist,
-                "kwargs": {"minutes": 30},
+                "kwargs": {},
             }]
         return []
 

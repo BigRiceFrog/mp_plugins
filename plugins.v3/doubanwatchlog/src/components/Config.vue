@@ -19,6 +19,7 @@ const defaults = {
   wishlist_users: '',
   wishlist_username: 'admin',
   wishlist_days: 7,
+  wishlist_cron: '0 */6 * * *',
   wishlist_onlyonce: false,
   pc_month: 3,
   pc_num: 50,
@@ -109,8 +110,11 @@ function save() {
       <VCol cols="12">
         <VTextField v-model="local.wishlist_users" label="豆瓣用户 ID" placeholder="多个 ID 用英文逗号分隔" density="compact" variant="outlined" hide-details />
       </VCol>
-      <VCol cols="12">
+      <VCol cols="12" md="6">
         <VTextField v-model="local.wishlist_username" label="订阅归属 MoviePilot 用户" placeholder="admin" density="compact" variant="outlined" hide-details />
+      </VCol>
+      <VCol cols="12" md="6">
+        <VTextField v-model="local.wishlist_cron" label="想看同步计划（5 段 cron）" placeholder="0 */6 * * *" density="compact" variant="outlined" hide-details />
       </VCol>
     </VRow>
 
@@ -179,7 +183,7 @@ function save() {
       variant="tonal"
       density="compact"
       class="mt-3"
-      text="想看同步读取豆瓣用户公开 RSS，无需 cookie；填写豆瓣个人主页 URL 中的用户 ID。每 30 分钟检查回溯天数内的新条目，成功处理后按豆瓣 ID 去重。失败记录仍在 RSS 中时会继续重试；RSS 只包含近期动态，无法拉取完整想看历史。订阅归属请填写实际存在的 MoviePilot 用户名。"
+      text="想看同步读取豆瓣用户公开 RSS，无需 cookie；填写豆瓣个人主页 URL 中的用户 ID。按下方 5 段 cron 计划检查回溯天数内的新条目，默认每 6 小时一次。成功处理后按豆瓣 ID 去重；失败记录仍在 RSS 中时会继续重试，并通过 MoviePilot 消息渠道推送失败原因。RSS 只包含近期动态，无法拉取完整想看历史。订阅归属请填写实际存在的 MoviePilot 用户名。"
     />
     <VAlert
       type="info"

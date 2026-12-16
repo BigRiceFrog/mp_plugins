@@ -10,7 +10,6 @@ const MONTHS_PER_PAGE = 6
 
 const base = computed(() => `plugin/${props.pluginId}`)
 const groups = ref([])
-const wishlistHistory = ref([])
 const loading = ref(false)
 const pending = ref('')
 const keyword = ref('')
@@ -62,18 +61,8 @@ function toggle(group, index) {
   expanded.value[group.key] = !isOpen(group, index)
 }
 
-async function loadWishlistHistory() {
-  try {
-    const data = unwrap(await props.api.get(base.value + '/wishlist-history'))
-    wishlistHistory.value = data?.items || []
-  } catch (error) {
-    // 想看记录不可用时不影响档案页。
-  }
-}
-
 function refreshAll() {
   load(true)
-  loadWishlistHistory()
 }
 
 async function load(reset = false) {
@@ -159,7 +148,7 @@ watch(keyword, () => {
   searchTimer = setTimeout(() => load(true), 350)
 })
 
-onMounted(() => { load(true); loadWishlistHistory() })
+onMounted(() => { load(true) })
 </script>
 
 <template>
@@ -189,20 +178,6 @@ onMounted(() => { load(true); loadWishlistHistory() })
         @click="refreshAll"
       />
     </div>
-
-    <VCard v-if="wishlistHistory.length" variant="outlined" class="mb-4" elevation="0">
-      <VCardTitle class="text-subtitle-2">豆瓣想看同步记录</VCardTitle>
-      <VDivider />
-      <VList density="compact" class="py-0">
-        <VListItem v-for="row in wishlistHistory.slice(0, 8)" :key="row.douban_id">
-          <VListItemTitle>{{ row.title }}</VListItemTitle>
-          <VListItemSubtitle>
-            {{ row.action === 'subscribe' ? '已订阅 TMDB ' + row.tmdbid + (row.season ? ' S' + String(row.season).padStart(2, '0') : '') : row.action === 'exist' ? '媒体库已存在' : '待处理' }}
-            <span v-if="row.error"> · {{ row.error }}</span>
-          </VListItemSubtitle>
-        </VListItem>
-      </VList>
-    </VCard>
 
     <VProgressLinear v-if="loading" indeterminate color="primary" class="mb-4" />
 

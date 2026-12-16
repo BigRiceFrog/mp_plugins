@@ -3,13 +3,14 @@
     "name": "豆瓣观影记录同步",
     "description": "按进度同步豆瓣：剧集第 1 集达到阈值、第 2 集起起播记「在看」，最后一集达到阈值记「看过」；电影起播即记「在看」，达到阈值记「看过」；已看过的条目二刷三刷不降级。插件页按月归档在看/看过，支持点星打分与海报右上角手动标记看过。",
     "labels": "豆瓣,观影记录,在看,看过,打分,评分,Emby,Jellyfin,Webhook,档案",
-    "version": "1.1.0",
+    "version": "1.1.1",
     "icon": "douban.png",
     "author": "BigRiceFrog",
     "level": 1,
     "system_version": ">=3.2.3,<4",
     "plugin_readme": "https://raw.githubusercontent.com/BigRiceFrog/mp_plugins/main/plugins.v3/doubanwatchlog/README.md",
     "history": {
+      "v1.1.1": "补充豆瓣想看识别失败原因及失败通知，支持 cron 同步计划（默认每 6 小时），首页移除想看记录。",
       "v1.1.0": "新增豆瓣想看 RSS 定时同步、TMDB 识别及自动订阅；疑似空壳续集映射时尝试唯一匹配母剧季号，作者信息统一为 BigRiceFrog。",
       "v1.0.1": "优化标记在看、看过逻辑",
       "v1.0.0": "首个版本：Emby 以「已标记为已播放」判定、Jellyfin 以播放进度阈值判定，仅在看完时同步豆瓣，剧集首集记「在看」、末集记「看过」；作为 Vue 插件提供按月折叠的档案页，支持在看/看过混排、胶囊标记、点星打分（1–5 星）并回写豆瓣，打分后记录保留可改分。"
