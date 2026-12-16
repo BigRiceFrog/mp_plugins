@@ -49,7 +49,7 @@ class DouBanWatchLog(_PluginBase):
     # 插件图标
     plugin_icon = "douban.png"
     # 插件版本
-    plugin_version = "1.1.4"
+    plugin_version = "1.1.5"
     # 插件作者
     plugin_author = "BigRiceFrog"
     # 作者主页
@@ -881,11 +881,10 @@ class DouBanWatchLog(_PluginBase):
         """
         生成一个想看条目的全部可尝试订阅方案 [(meta, media, season), ...]。
 
-        按与原季号识别一致的优先级排列：
-          1) solid 候选媒体的显式季号 / 标题季号 / 篇章名匹配季号；
-          2) 所有候选媒体的首播年份兜底季号。
-        每个 (媒体 ID, 季号) 组合只保留一次。电影只有一个方案（季号为 None）。
-        当剧集季号无法唯一确认时返回空列表，由调用方记为失败并推送。
+        严格锁定单个 TMDB 媒体：先用置信度选出唯一目标媒体（篇章名匹配 > 标题显式季号
+        > TMDB 映射季号 > 首播年份兜底；同级优先母剧、排除空壳），只在该媒体内部的不同
+        季号之间降级，绝不跨到独立条目等另一个 TMDB 条目。电影只有一个方案（季号 None）。
+        当无法确认任何季号时返回空列表，由调用方记为失败并推送。
         """
         info = self._media_chain.douban_info(doubanid=douban_id)
         if not info or info.get("type") not in ("movie", "tv"):
@@ -939,6 +938,11 @@ class DouBanWatchLog(_PluginBase):
         explicit = self._season_number_from_title(title)
         has_solid = any(not self._is_shell(candidate[0]) for candidate in candidates)
 
+        # 为每个候选媒体打分，选出唯一锁定的目标媒体：
+        # 篇章名匹配(4) > 显式季号(3) > TMDB 映射(2) > 年份兜底(1)；同级优先母剧(parent)、排除空壳。
+        best_media = None
+        best_rank = (-1, 2)  # (score, kind_rank)：kind_rank 0=母剧 1=直连
+        best_seasons = []
         for media, kind, parent_name in candidates:
             if has_solid and self._is_shell(media):
                 continue
@@ -948,18 +952,32 @@ class DouBanWatchLog(_PluginBase):
                 continue
             parent_hint = parent_name or (getattr(media, "title", "") if kind == "direct" else "")
             keyword = self._chapter_keyword(title, parent_hint)
-            for season in (preferred, explicit,
-                           self._match_season_by_chapter(media, keyword, preferred)):
-                if season is not None and int(season) in seasons:
-                    add(media, int(season))
-        for media, _kind, _parent_name in candidates:
-            seasons = {int(k) for k in (getattr(media, "seasons", {}) or {}).keys()
-                       if str(k).isdigit() and int(k) > 0}
-            if not seasons:
+            chapter_season = self._match_season_by_chapter(media, keyword, preferred)
+            year_season = self._year_season(media, year, preferred)
+            hits = []  # (score, season)
+            if chapter_season is not None and int(chapter_season) in seasons:
+                hits.append((4, int(chapter_season)))
+            if explicit is not None and int(explicit) in seasons:
+                hits.append((3, int(explicit)))
+            if preferred is not None and int(preferred) in seasons:
+                hits.append((2, int(preferred)))
+            if year_season is not None and int(year_season) in seasons:
+                hits.append((1, int(year_season)))
+            if not hits:
                 continue
-            season = self._year_season(media, year, preferred)
-            if season is not None and int(season) in seasons:
-                add(media, int(season))
+            score = max(item[0] for item in hits)
+            kind_rank = 0 if kind != "direct" else 1
+            rank = (score, kind_rank)
+            if rank > best_rank:
+                best_media = media
+                best_rank = rank
+                best_seasons = sorted({int(s) for sc, s in hits if sc == score})
+
+        if best_media is None:
+            return plans
+        # 只在锁定的这一个媒体内部生成方案（不同季号之间降级），不跨到其它 TMDB 条目
+        for season in best_seasons:
+            add(best_media, season)
         return plans
 
     @staticmethod
