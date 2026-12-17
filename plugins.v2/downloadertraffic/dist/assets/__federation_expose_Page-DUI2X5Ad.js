@@ -31,8 +31,8 @@ const _hoisted_16$2 = {
   class: "dt-cal-body"
 };
 const _hoisted_17$2 = { class: "dt-m-grid" };
-const _hoisted_18$1 = ["onClick"];
-const _hoisted_19$1 = { class: "dt-cal-foot" };
+const _hoisted_18$2 = ["onClick"];
+const _hoisted_19$2 = { class: "dt-cal-foot" };
 
 const {ref: ref$2,computed: computed$2,watch: watch$1} = await importShared('vue');
 
@@ -285,11 +285,11 @@ return (_ctx, _cache) => {
                         type: "button",
                         class: _normalizeClass$2(["dt-m-btn", { 'dt-selected': String(__props.modelValue) === String(y) }]),
                         onClick: $event => (pickYear(y))
-                      }, _toDisplayString$2(y), 11, _hoisted_18$1))
+                      }, _toDisplayString$2(y), 11, _hoisted_18$2))
                     }), 128))
                   ])
                 ])),
-          _createElementVNode$2("div", _hoisted_19$1, [
+          _createElementVNode$2("div", _hoisted_19$2, [
             _createVNode$1(_component_VBtn, {
               size: "small",
               variant: "text",
@@ -321,40 +321,51 @@ return (_ctx, _cache) => {
 }
 
 };
-const CalendarPanel = /*#__PURE__*/_export_sfc(_sfc_main$2, [['__scopeId',"data-v-6c3d007b"]]);
+const CalendarPanel = /*#__PURE__*/_export_sfc(_sfc_main$2, [['__scopeId',"data-v-f6197916"]]);
 
-const {toDisplayString:_toDisplayString$1,createElementVNode:_createElementVNode$1,openBlock:_openBlock$1,createElementBlock:_createElementBlock$1,createCommentVNode:_createCommentVNode$1,renderList:_renderList$1,Fragment:_Fragment$1,normalizeStyle:_normalizeStyle,normalizeClass:_normalizeClass$1} = await importShared('vue');
+const {toDisplayString:_toDisplayString$1,openBlock:_openBlock$1,createElementBlock:_createElementBlock$1,createCommentVNode:_createCommentVNode$1,normalizeStyle:_normalizeStyle,createElementVNode:_createElementVNode$1,renderList:_renderList$1,Fragment:_Fragment$1,normalizeClass:_normalizeClass$1} = await importShared('vue');
 
 
-const _hoisted_1$1 = { class: "pc-head" };
-const _hoisted_2$1 = { class: "pc-title" };
-const _hoisted_3$1 = {
+const _hoisted_1$1 = {
   key: 0,
+  class: "pc-head"
+};
+const _hoisted_2$1 = {
+  key: 0,
+  class: "pc-title"
+};
+const _hoisted_3$1 = {
+  key: 1,
   class: "pc-sub"
 };
 const _hoisted_4$1 = {
-  key: 1,
+  key: 2,
   class: "pc-total"
 };
 const _hoisted_5$1 = {
-  key: 0,
+  key: 1,
   class: "pc-empty"
 };
 const _hoisted_6$1 = {
-  key: 1,
+  key: 2,
   class: "pc-body"
 };
-const _hoisted_7$1 = { class: "pc-svg-wrap" };
-const _hoisted_8$1 = ["viewBox"];
-const _hoisted_9$1 = ["d", "fill", "onPointermove", "onPointerdown"];
-const _hoisted_10$1 = ["x", "y"];
-const _hoisted_11$1 = { class: "pc-tip-name" };
-const _hoisted_12$1 = { class: "pc-tip-val" };
-const _hoisted_13$1 = { class: "pc-legend" };
-const _hoisted_14$1 = ["title"];
-const _hoisted_15$1 = { class: "pc-val" };
-const _hoisted_16$1 = { class: "pc-pct" };
-const _hoisted_17$1 = {
+const _hoisted_7$1 = {
+  key: 0,
+  class: "pc-tip"
+};
+const _hoisted_8$1 = { class: "pc-tip-name" };
+const _hoisted_9$1 = { class: "pc-tip-val" };
+const _hoisted_10$1 = ["viewBox"];
+const _hoisted_11$1 = ["d", "fill", "onPointerenter", "onPointerdown"];
+const _hoisted_12$1 = ["x", "y"];
+const _hoisted_13$1 = ["onPointerenter", "onPointerdown"];
+const _hoisted_14$1 = { class: "pc-row-top" };
+const _hoisted_15$1 = ["title"];
+const _hoisted_16$1 = { class: "pc-val" };
+const _hoisted_17$1 = { class: "pc-pct" };
+const _hoisted_18$1 = { class: "pc-bar-track" };
+const _hoisted_19$1 = {
   key: 0,
   class: "pc-more"
 };
@@ -362,15 +373,14 @@ const _hoisted_17$1 = {
 const {computed: computed$1,ref: ref$1,onUnmounted} = await importShared('vue');
 
 
-// 纯 SVG 饼图（不依赖第三方图表库）：
+// 纯 SVG 实心饼图（不依赖第三方图表库）：
 // - items: [{label, value}]，内部按 value 从大到小排序
-// - 只展示 value>0 的站点；图例展示 色块 + 站点名 + 数值 + 占比
-// - 鼠标悬停 / 手指点按扇区显示 tooltip（站点名 + 数据量）
-const SIZE = 260;
-const R = 118;
+// - 主题自适应描边 + 悬停弹出 + 扇区与图例双向联动高亮
+// - 统一深色半透明 Tooltip + 左侧色点，避免浅色扇区白字对比度不足
+const SIZE = 240;
+const R = 108;
 
 // 窄屏图例固定只露 10 行（超出可上下滑动），避免站点多时每张饼图被拉得很高。
-// 注意：改这个数字要同步改下面 .pc-narrow .pc-legend 的 max-height。
 const LEGEND_MAX_ROWS = 10;
 
 
@@ -382,7 +392,6 @@ const _sfc_main$1 = {
   subtitle: { type: String, default: '' },
   emptyText: { type: String, default: '暂无数据' },
   loading: { type: Boolean, default: false },
-  // 窄屏：图例改为整行铺开（不再限高裁切），扇区上的数值隐藏（图例已有），避免小扇区文字互压
   narrow: { type: Boolean, default: false },
 },
   setup(__props) {
@@ -390,10 +399,10 @@ const _sfc_main$1 = {
 const props = __props;
 
 const PALETTE = [
-  '#3b82f6', '#22c55e', '#ef4444', '#f59e0b', '#8b5cf6',
-  '#06b6d4', '#ec4899', '#84cc16', '#f97316', '#6366f1',
-  '#14b8a6', '#e11d48', '#a855f7', '#10b981', '#f43f5e',
-  '#0ea5e9', '#d946ef', '#eab308', '#64748b', '#7c3aed',
+  '#6366f1', '#10b981', '#3b82f6', '#f59e0b', '#ec4899',
+  '#14b8a6', '#8b5cf6', '#f97316', '#06b6d4', '#84cc16',
+  '#ef4444', '#a855f7', '#0ea5e9', '#eab308', '#f43f5e',
+  '#22c55e', '#d946ef', '#64748b', '#7c3aed', '#e11d48',
 ];
 
 const CX = SIZE / 2;
@@ -409,16 +418,29 @@ const total = computed$1(() => sorted.value.reduce((s, it) => s + it.value, 0));
 const segments = computed$1(() => {
   const segs = [];
   let acc = 0;
+  const sum = total.value || 1;
   for (const it of sorted.value) {
-    const a1 = (acc / total.value) * 2 * Math.PI;
+    const a1 = (acc / sum) * 2 * Math.PI;
     acc += it.value;
-    const a2 = (acc / total.value) * 2 * Math.PI;
-    segs.push({ ...it, a1, a2 });
+    const a2 = (acc / sum) * 2 * Math.PI;
+    const mid = (a1 + a2) / 2;
+    segs.push({
+      ...it,
+      a1,
+      a2,
+      mid,
+      dx: (Math.sin(mid) * 6).toFixed(2),
+      dy: (-Math.cos(mid) * 6).toFixed(2),
+    });
   }
   return segs
 });
 
 function slicePath(s) {
+  // 单一站点占满 100% 时用整圆路径，避免 SVG arc 起终点重合不绘制
+  if (s.a2 - s.a1 >= 2 * Math.PI - 0.0001) {
+    return `M ${CX} ${CY - R} A ${R} ${R} 0 1 1 ${CX} ${CY + R} A ${R} ${R} 0 1 1 ${CX} ${CY - R} Z`
+  }
   const x1 = CX + R * Math.sin(s.a1);
   const y1 = CY - R * Math.cos(s.a1);
   const x2 = CX + R * Math.sin(s.a2);
@@ -427,14 +449,13 @@ function slicePath(s) {
   return `M ${CX} ${CY} L ${x1.toFixed(2)} ${y1.toFixed(2)} A ${R} ${R} 0 ${large} 1 ${x2.toFixed(2)} ${y2.toFixed(2)} Z`
 }
 function labelPos(s) {
-  const mid = (s.a1 + s.a2) / 2;
   const lr = R * 0.62;
-  return { x: CX + lr * Math.sin(mid), y: CY - lr * Math.cos(mid) }
+  return { x: CX + lr * Math.sin(s.mid), y: CY - lr * Math.cos(s.mid) }
 }
-// 扇区角度足够大才在扇区上标数值，避免小扇区文字重叠；窄屏图例已给出数值，直接不标
+// 扇区角度足够大才标百分比；窄屏图例已给出数值，直接不标
 function showLabel(s) {
   if (props.narrow) return false
-  return s.a2 - s.a1 > 0.3
+  return s.a2 - s.a1 > 0.42
 }
 function pct(v) {
   return total.value ? (v / total.value) * 100 : 0
@@ -447,54 +468,38 @@ function fmtBytes(n) {
   if (num >= 1024) return (num / 1024).toFixed(2) + ' KB'
   return num + ' B'
 }
-// 扇区上的紧凑数值：47.1G / 39.4M 等
-function fmtCompact(n) {
-  const num = Number(n || 0);
-  if (num >= 1024 ** 4) return (num / 1024 ** 4).toFixed(1) + 'T'
-  if (num >= 1024 ** 3) return (num / 1024 ** 3).toFixed(1) + 'G'
-  if (num >= 1024 ** 2) return (num / 1024 ** 2).toFixed(1) + 'M'
-  if (num >= 1024) return (num / 1024).toFixed(1) + 'K'
-  return num + 'B'
-}
 
-// ---------- tooltip ----------
-const svgRef = ref$1(null);
-const hover = ref$1(null);
+// ---------- 双向联动高亮 & Tooltip ----------
+const activeIdx = ref$1(null);
 let hideTimer = null;
-function placeTip(e, s, i) {
-  const el = svgRef.value;
-  if (!el) return false
-  const rect = el.getBoundingClientRect();
-  if (!rect.width || !rect.height) return false
-  let x = e.clientX - rect.left;
-  let y = e.clientY - rect.top;
-  const tipW = 160, tipH = 34;
-  if (x + tipW > rect.width - 4) x = x - tipW - 10;
-  else x += 12;
-  if (y + tipH > rect.height - 4) y = y - tipH - 8;
-  else y -= 8;
-  hover.value = {
+
+const activeItem = computed$1(() => {
+  if (activeIdx.value === null) return null
+  const s = segments.value[activeIdx.value];
+  if (!s) return null
+  return {
     label: s.label,
     value: s.value,
-    color: PALETTE[i % PALETTE.length],
-    x: Math.max(4, Math.floor(x)),
-    y: Math.max(4, Math.floor(y)),
-  };
-  return true
-}
-function onMove(e, s, i) {
-  placeTip(e, s, i);
-}
-// 触摸屏没有 mouseover：点一下扇区就让 tooltip 显示 2 秒，避免手机上完全看不到数值
-function onTap(e, s, i) {
-  if (!placeTip(e, s, i)) return
+    pct: pct(s.value).toFixed(1),
+    color: PALETTE[activeIdx.value % PALETTE.length],
+  }
+});
+
+function onEnter(i) {
   clearTimeout(hideTimer);
-  hideTimer = setTimeout(() => { hover.value = null; }, 2200);
+  activeIdx.value = i;
+}
+function onTap(e, i) {
+  if (e && e.pointerType === 'mouse') return
+  clearTimeout(hideTimer);
+  activeIdx.value = activeIdx.value === i ? null : i;
+  if (activeIdx.value !== null) {
+    hideTimer = setTimeout(() => { activeIdx.value = null; }, 2400);
+  }
 }
 function onLeave(e) {
-  // 手指离开不立刻隐藏（否则 tap 的 tooltip 一闪而过）
   if (e && e.pointerType && e.pointerType !== 'mouse') return
-  hover.value = null;
+  activeIdx.value = null;
 }
 onUnmounted(() => { clearTimeout(hideTimer); });
 
@@ -502,81 +507,100 @@ return (_ctx, _cache) => {
   return (_openBlock$1(), _createElementBlock$1("div", {
     class: _normalizeClass$1(["pc-wrap", { 'pc-narrow': __props.narrow }])
   }, [
-    _createElementVNode$1("div", _hoisted_1$1, [
-      _createElementVNode$1("span", _hoisted_2$1, _toDisplayString$1(__props.title), 1),
-      (__props.subtitle)
-        ? (_openBlock$1(), _createElementBlock$1("span", _hoisted_3$1, _toDisplayString$1(__props.subtitle), 1))
-        : _createCommentVNode$1("", true),
-      (total.value > 0)
-        ? (_openBlock$1(), _createElementBlock$1("span", _hoisted_4$1, "共 " + _toDisplayString$1(fmtBytes(total.value)), 1))
-        : _createCommentVNode$1("", true)
-    ]),
+    (__props.title || __props.subtitle || total.value > 0)
+      ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_1$1, [
+          (__props.title)
+            ? (_openBlock$1(), _createElementBlock$1("span", _hoisted_2$1, _toDisplayString$1(__props.title), 1))
+            : _createCommentVNode$1("", true),
+          (__props.subtitle)
+            ? (_openBlock$1(), _createElementBlock$1("span", _hoisted_3$1, _toDisplayString$1(__props.subtitle), 1))
+            : _createCommentVNode$1("", true),
+          (total.value > 0)
+            ? (_openBlock$1(), _createElementBlock$1("span", _hoisted_4$1, "共 " + _toDisplayString$1(fmtBytes(total.value)), 1))
+            : _createCommentVNode$1("", true)
+        ]))
+      : _createCommentVNode$1("", true),
     (sorted.value.length === 0)
       ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_5$1, _toDisplayString$1(__props.loading ? '加载中...' : __props.emptyText), 1))
       : (_openBlock$1(), _createElementBlock$1("div", _hoisted_6$1, [
-          _createElementVNode$1("div", _hoisted_7$1, [
+          _createElementVNode$1("div", {
+            class: "pc-svg-wrap",
+            onPointerleave: onLeave
+          }, [
+            (activeItem.value)
+              ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_7$1, [
+                  _createElementVNode$1("span", {
+                    class: "pc-tip-dot",
+                    style: _normalizeStyle({ background: activeItem.value.color })
+                  }, null, 4),
+                  _createElementVNode$1("span", _hoisted_8$1, _toDisplayString$1(activeItem.value.label), 1),
+                  _createElementVNode$1("span", _hoisted_9$1, _toDisplayString$1(fmtBytes(activeItem.value.value)) + " (" + _toDisplayString$1(activeItem.value.pct) + "%)", 1)
+                ]))
+              : _createCommentVNode$1("", true),
             (_openBlock$1(), _createElementBlock$1("svg", {
-              ref_key: "svgRef",
-              ref: svgRef,
               viewBox: `0 0 ${SIZE} ${SIZE}`,
-              class: "pc-svg",
-              onPointerleave: onLeave
+              class: _normalizeClass$1(["pc-svg", { 'has-hover': activeIdx.value !== null }])
             }, [
               (_openBlock$1(true), _createElementBlock$1(_Fragment$1, null, _renderList$1(segments.value, (s, i) => {
-                return (_openBlock$1(), _createElementBlock$1("g", { key: i }, [
+                return (_openBlock$1(), _createElementBlock$1("g", {
+                  key: s.label
+                }, [
                   _createElementVNode$1("path", {
+                    class: _normalizeClass$1(["pc-slice", { 'is-active': activeIdx.value === i }]),
                     d: slicePath(s),
                     fill: PALETTE[i % PALETTE.length],
-                    stroke: "#fff",
-                    "stroke-width": "1.5",
-                    onPointermove: $event => (onMove($event, s, i)),
-                    onPointerdown: $event => (onTap($event, s, i))
-                  }, null, 40, _hoisted_9$1),
+                    style: _normalizeStyle(activeIdx.value === i ? { transform: `translate(${s.dx}px, ${s.dy}px)` } : undefined),
+                    onPointerenter: $event => (onEnter(i)),
+                    onPointerdown: $event => (onTap($event, i))
+                  }, null, 46, _hoisted_11$1),
                   (showLabel(s))
                     ? (_openBlock$1(), _createElementBlock$1("text", {
                         key: 0,
                         x: labelPos(s).x,
                         y: labelPos(s).y,
-                        class: "pc-slice-label",
+                        class: _normalizeClass$1(["pc-slice-label", { 'is-active': activeIdx.value === i }]),
                         "text-anchor": "middle",
                         "dominant-baseline": "middle"
-                      }, _toDisplayString$1(fmtCompact(s.value)), 9, _hoisted_10$1))
+                      }, _toDisplayString$1(Math.round(pct(s.value))) + "%", 11, _hoisted_12$1))
                     : _createCommentVNode$1("", true)
                 ]))
               }), 128))
-            ], 40, _hoisted_8$1)),
-            (hover.value)
-              ? (_openBlock$1(), _createElementBlock$1("div", {
-                  key: 0,
-                  class: "pc-tip",
-                  style: _normalizeStyle({ left: hover.value.x + 'px', top: hover.value.y + 'px', background: hover.value.color })
-                }, [
-                  _createElementVNode$1("span", _hoisted_11$1, _toDisplayString$1(hover.value.label), 1),
-                  _createElementVNode$1("span", _hoisted_12$1, _toDisplayString$1(fmtBytes(hover.value.value)), 1)
-                ], 4))
-              : _createCommentVNode$1("", true)
-          ]),
-          _createElementVNode$1("div", _hoisted_13$1, [
+            ], 10, _hoisted_10$1))
+          ], 32),
+          _createElementVNode$1("div", {
+            class: _normalizeClass$1(["pc-legend", { 'has-hover': activeIdx.value !== null }]),
+            onPointerleave: onLeave
+          }, [
             (_openBlock$1(true), _createElementBlock$1(_Fragment$1, null, _renderList$1(sorted.value, (s, i) => {
               return (_openBlock$1(), _createElementBlock$1("div", {
-                key: i,
-                class: "pc-legend-item"
+                key: s.label,
+                class: _normalizeClass$1(["pc-legend-item", { 'is-active': activeIdx.value === i }]),
+                onPointerenter: $event => (onEnter(i)),
+                onPointerdown: $event => (onTap($event, i))
               }, [
-                _createElementVNode$1("span", {
-                  class: "pc-dot",
-                  style: _normalizeStyle({ background: PALETTE[i % PALETTE.length] })
-                }, null, 4),
-                _createElementVNode$1("span", {
-                  class: "pc-name",
-                  title: s.label
-                }, _toDisplayString$1(s.label), 9, _hoisted_14$1),
-                _createElementVNode$1("span", _hoisted_15$1, _toDisplayString$1(fmtBytes(s.value)), 1),
-                _createElementVNode$1("span", _hoisted_16$1, _toDisplayString$1(pct(s.value).toFixed(1)) + "%", 1)
-              ]))
+                _createElementVNode$1("div", _hoisted_14$1, [
+                  _createElementVNode$1("span", {
+                    class: "pc-dot",
+                    style: _normalizeStyle({ background: PALETTE[i % PALETTE.length] })
+                  }, null, 4),
+                  _createElementVNode$1("span", {
+                    class: "pc-name",
+                    title: s.label
+                  }, _toDisplayString$1(s.label), 9, _hoisted_15$1),
+                  _createElementVNode$1("span", _hoisted_16$1, _toDisplayString$1(fmtBytes(s.value)), 1),
+                  _createElementVNode$1("span", _hoisted_17$1, _toDisplayString$1(pct(s.value).toFixed(1)) + "%", 1)
+                ]),
+                _createElementVNode$1("div", _hoisted_18$1, [
+                  _createElementVNode$1("div", {
+                    class: "pc-bar-fill",
+                    style: _normalizeStyle({ width: pct(s.value).toFixed(1) + '%', background: PALETTE[i % PALETTE.length] })
+                  }, null, 4)
+                ])
+              ], 42, _hoisted_13$1))
             }), 128))
-          ]),
+          ], 34),
           (__props.narrow && sorted.value.length > LEGEND_MAX_ROWS)
-            ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_17$1, " 共 " + _toDisplayString$1(sorted.value.length) + " 个站点，仅显示前 " + _toDisplayString$1(LEGEND_MAX_ROWS) + " 个，上下滑动查看 ", 1))
+            ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_19$1, " 共 " + _toDisplayString$1(sorted.value.length) + " 个站点，上下滑动查看 ", 1))
             : _createCommentVNode$1("", true)
         ]))
   ], 2))
@@ -584,58 +608,94 @@ return (_ctx, _cache) => {
 }
 
 };
-const PieChart = /*#__PURE__*/_export_sfc(_sfc_main$1, [['__scopeId',"data-v-083544d0"]]);
+const PieChart = /*#__PURE__*/_export_sfc(_sfc_main$1, [['__scopeId',"data-v-1b0bf71c"]]);
 
-const {unref:_unref,createElementVNode:_createElementVNode,resolveComponent:_resolveComponent,createVNode:_createVNode,createTextVNode:_createTextVNode,withCtx:_withCtx,toDisplayString:_toDisplayString,openBlock:_openBlock,createElementBlock:_createElementBlock,createCommentVNode:_createCommentVNode,normalizeClass:_normalizeClass,renderList:_renderList,Fragment:_Fragment,createBlock:_createBlock} = await importShared('vue');
+const {unref:_unref,resolveComponent:_resolveComponent,createVNode:_createVNode,createElementVNode:_createElementVNode,openBlock:_openBlock,createElementBlock:_createElementBlock,createCommentVNode:_createCommentVNode,createTextVNode:_createTextVNode,withCtx:_withCtx,toDisplayString:_toDisplayString,normalizeClass:_normalizeClass,renderList:_renderList,Fragment:_Fragment,createBlock:_createBlock} = await importShared('vue');
 
 
 const _hoisted_1 = { class: "dt-header" };
 const _hoisted_2 = { class: "dt-header-row" };
-const _hoisted_3 = { class: "dt-header-actions" };
-const _hoisted_4 = { class: "dt-date" };
-const _hoisted_5 = { class: "dt-buttons" };
-const _hoisted_6 = {
+const _hoisted_3 = { class: "dt-title-wrap" };
+const _hoisted_4 = { class: "dt-title-icon" };
+const _hoisted_5 = { class: "dt-header-actions" };
+const _hoisted_6 = { class: "dt-date" };
+const _hoisted_7 = {
+  key: 0,
+  class: "dt-vsep"
+};
+const _hoisted_8 = { class: "dt-buttons" };
+const _hoisted_9 = {
   key: 0,
   class: "dt-notice"
 };
-const _hoisted_7 = {
+const _hoisted_10 = {
   key: 1,
   class: "text-error dt-notice"
 };
-const _hoisted_8 = { class: "dt-cards" };
-const _hoisted_9 = { class: "dt-kpi" };
-const _hoisted_10 = { class: "dt-kpi" };
-const _hoisted_11 = { class: "dt-kpi" };
-const _hoisted_12 = { class: "dt-section-body" };
-const _hoisted_13 = { class: "dt-pie-head" };
-const _hoisted_14 = { class: "dt-pie-date" };
-const _hoisted_15 = { class: "dt-pie-head" };
-const _hoisted_16 = { class: "dt-pie-date" };
-const _hoisted_17 = { class: "dt-pie-head" };
-const _hoisted_18 = { class: "dt-pie-date" };
-const _hoisted_19 = { class: "dt-section-body" };
-const _hoisted_20 = {
+const _hoisted_11 = { class: "dt-cards" };
+const _hoisted_12 = { class: "dt-kpi-card is-up" };
+const _hoisted_13 = { class: "dt-kpi" };
+const _hoisted_14 = { class: "dt-kpi-unit" };
+const _hoisted_15 = { class: "dt-kpi-foot" };
+const _hoisted_16 = { class: "dt-kpi-card is-down" };
+const _hoisted_17 = { class: "dt-kpi" };
+const _hoisted_18 = { class: "dt-kpi-unit" };
+const _hoisted_19 = { class: "dt-kpi-foot" };
+const _hoisted_20 = { class: "dt-kpi-card is-ratio" };
+const _hoisted_21 = { class: "dt-kpi" };
+const _hoisted_22 = { class: "dt-kpi-foot" };
+const _hoisted_23 = { class: "dt-section-head" };
+const _hoisted_24 = {
+  key: 0,
+  class: "dt-section-meta"
+};
+const _hoisted_25 = { class: "dt-section-body" };
+const _hoisted_26 = { class: "dt-pie-head" };
+const _hoisted_27 = { class: "dt-pie-date" };
+const _hoisted_28 = { class: "dt-pie-head" };
+const _hoisted_29 = { class: "dt-pie-date" };
+const _hoisted_30 = { class: "dt-pie-head" };
+const _hoisted_31 = { class: "dt-pie-date" };
+const _hoisted_32 = { class: "dt-section-head" };
+const _hoisted_33 = {
+  key: 0,
+  class: "dt-section-meta"
+};
+const _hoisted_34 = { class: "dt-section-body" };
+const _hoisted_35 = {
   key: 0,
   class: "dt-rec-list"
 };
-const _hoisted_21 = {
+const _hoisted_36 = {
   key: 0,
   class: "dt-empty"
 };
-const _hoisted_22 = { class: "dt-rec-main" };
-const _hoisted_23 = { class: "dt-rec-site" };
-const _hoisted_24 = { class: "dt-rec-dl" };
-const _hoisted_25 = { class: "dt-rec-nums" };
-const _hoisted_26 = { class: "dt-up" };
-const _hoisted_27 = { class: "dt-down" };
-const _hoisted_28 = {
-  key: 1,
-  class: "dt-rec-more"
+const _hoisted_37 = { class: "dt-rec-main" };
+const _hoisted_38 = { class: "dt-rec-site" };
+const _hoisted_39 = { class: "dt-rec-sub" };
+const _hoisted_40 = { class: "dt-dl-pill" };
+const _hoisted_41 = { class: "dt-ratio-pill" };
+const _hoisted_42 = { class: "dt-rec-nums" };
+const _hoisted_43 = { class: "dt-up" };
+const _hoisted_44 = { class: "dt-down" };
+const _hoisted_45 = { class: "dt-dl-pill" };
+const _hoisted_46 = { class: "dt-up dt-num" };
+const _hoisted_47 = { class: "dt-down dt-num" };
+const _hoisted_48 = { class: "dt-ratio-pill" };
+const _hoisted_49 = {
+  key: 2,
+  class: "dt-pager-bar"
 };
-const _hoisted_29 = { style: {"color":"#4caf50"} };
-const _hoisted_30 = { style: {"color":"#2196f3"} };
+const _hoisted_50 = { class: "dt-pager-info" };
+const _hoisted_51 = { class: "dt-pager" };
+const _hoisted_52 = ["disabled"];
+const _hoisted_53 = ["disabled"];
+const _hoisted_54 = { class: "dt-page-cur" };
+const _hoisted_55 = ["disabled"];
+const _hoisted_56 = ["disabled"];
 
 const {ref,computed,onMounted,watch,nextTick} = await importShared('vue');
+const PAGE_SIZE = 15;
 
 const _sfc_main = {
   __name: 'Page',
@@ -663,7 +723,7 @@ const emit = __emit;
 const { target: rootEl, narrow, width: rootWidth } = useNarrow(640);
 // 超窄（≤380px 容器）：日期框换到独占一行，避免「2026 年 11 月」被截断
 const tiny = computed(() => rootWidth.value > 0 && rootWidth.value < 380);
-// 够宽（≥900px）：饼图排成 2×2，否则单列（饼图 + 图例在窄卡片里上下排更易读）
+// 够宽（≥900px）：饼图排成 2×2，否则单列
 const roomy = computed(() => rootWidth.value >= 900);
 
 const period = ref('month');
@@ -673,8 +733,7 @@ const error = ref('');
 const records = ref([]);
 const totalUp = ref(0);
 const totalDown = ref(0);
-// 后端 API 路由由 MoviePilot 以「插件类名 DownloaderTraffic」为前缀注册；
-// 这里固定使用类名，兼容宿主传入小写文件夹名 / 未传 pluginId 的情况。
+// 后端 API 路由由 MoviePilot 以「插件类名 DownloaderTraffic」为前缀注册
 const pid = computed(() => {
   const v = props.pluginId;
   return v && v !== 'downloadertraffic' ? v : 'DownloaderTraffic'
@@ -722,6 +781,19 @@ function fmtBytes(n) {
   if (num >= 1024) return (num / 1024).toFixed(2) + ' KB'
   return num + ' B'
 }
+function fmtBytesParts(n) {
+  const num = Number(n || 0);
+  if (num >= 1024 ** 4) return { val: (num / 1024 ** 4).toFixed(2), unit: 'TB' }
+  if (num >= 1024 ** 3) return { val: (num / 1024 ** 3).toFixed(2), unit: 'GB' }
+  if (num >= 1024 ** 2) return { val: (num / 1024 ** 2).toFixed(2), unit: 'MB' }
+  if (num >= 1024) return { val: (num / 1024).toFixed(2), unit: 'KB' }
+  return { val: String(num), unit: 'B' }
+}
+function fmtRatio(up, down) {
+  const u = Number(up || 0);
+  const d = Number(down || 0);
+  return d > 0 ? (u / d).toFixed(2) : '—'
+}
 function pad2(n) { return String(n).padStart(2, '0') }
 function defaultValue() {
   const d = new Date();
@@ -768,13 +840,31 @@ watch(period, () => {
   nextTick(load);
 });
 
+const upParts = computed(() => fmtBytesParts(totalUp.value));
+const downParts = computed(() => fmtBytesParts(totalDown.value));
+const ratioVal = computed(() => fmtRatio(totalUp.value, totalDown.value));
+const activeSitesCount = computed(() => {
+  const s = new Set();
+  for (const r of records.value || []) {
+    if (r && r.site && r.site !== 'GLOBAL') s.add(r.site);
+  }
+  return s.size
+});
+const activeDlCount = computed(() => {
+  const s = new Set();
+  for (const r of records.value || []) {
+    if (r && r.downloader) s.add(r.downloader);
+  }
+  return s.size
+});
+
 // ============================================================
-// 上传流量饼图：今日 / 本月 / 今年 / 历史总计，四张同款饼图，仅统计上传
+// 上传流量饼图：今日 / 本月 / 今年 / 历史总计，四张同款实心饼图
 // ============================================================
 const pieDay = ref('');
 const pieMonth = ref('');
 const pieYear = ref('');
-const dayPie = ref([]); // [{label, value}]
+const dayPie = ref([]);
 const monthPie = ref([]);
 const yearPie = ref([]);
 const allPie = ref([]);
@@ -839,7 +929,6 @@ async function loadYearPie() {
     yearPieLoading.value = false;
   }
 }
-// 历史总计：period=all（后端不加时间过滤），只取一次，无日期选择器
 async function loadAllPie() {
   allPieLoading.value = true;
   try {
@@ -853,10 +942,25 @@ async function loadAllPie() {
   }
 }
 
-// ---------- 明细数据：窄屏改用卡片列表，避免 4 列表格挤爆 ----------
-const recordRows = computed(() => (records.value || []).slice(0, 15));
+const detailPage = ref(1);
+const totalRecords = computed(() => (records.value || []).length);
+const totalPages = computed(() => Math.max(1, Math.ceil(totalRecords.value / PAGE_SIZE)));
+const pagedRecords = computed(() => {
+  const start = (detailPage.value - 1) * PAGE_SIZE;
+  return (records.value || []).slice(start, start + PAGE_SIZE)
+});
+const pageRangeStart = computed(() => (totalRecords.value ? (detailPage.value - 1) * PAGE_SIZE + 1 : 0));
+const pageRangeEnd = computed(() => Math.min(detailPage.value * PAGE_SIZE, totalRecords.value));
+function goPage(p) {
+  const target = Math.min(Math.max(1, p), totalPages.value);
+  detailPage.value = target;
+}
+watch(records, () => {
+  detailPage.value = 1;
+});
 
 return (_ctx, _cache) => {
+  const _component_VIcon = _resolveComponent("VIcon");
   const _component_VBtn = _resolveComponent("VBtn");
   const _component_VSelect = _resolveComponent("VSelect");
   const _component_VDivider = _resolveComponent("VDivider");
@@ -871,7 +975,15 @@ return (_ctx, _cache) => {
   }, [
     _createElementVNode("div", _hoisted_1, [
       _createElementVNode("div", _hoisted_2, [
-        _cache[8] || (_cache[8] = _createElementVNode("div", { class: "dt-title" }, "下载器流量统计", -1)),
+        _createElementVNode("div", _hoisted_3, [
+          _createElementVNode("div", _hoisted_4, [
+            _createVNode(_component_VIcon, {
+              icon: "mdi-swap-vertical-bold",
+              size: "18"
+            })
+          ]),
+          _cache[10] || (_cache[10] = _createElementVNode("div", { class: "dt-title" }, "下载器流量统计", -1))
+        ]),
         _createVNode(_component_VBtn, {
           icon: "mdi-close",
           variant: "text",
@@ -879,7 +991,7 @@ return (_ctx, _cache) => {
           "aria-label": "关闭",
           onClick: _cache[0] || (_cache[0] = $event => (emit('close')))
         }),
-        _createElementVNode("div", _hoisted_3, [
+        _createElementVNode("div", _hoisted_5, [
           _createVNode(_component_VSelect, {
             modelValue: period.value,
             "onUpdate:modelValue": _cache[1] || (_cache[1] = $event => ((period).value = $event)),
@@ -893,7 +1005,7 @@ return (_ctx, _cache) => {
             class: "dt-period",
             variant: "outlined"
           }, null, 8, ["modelValue"]),
-          _createElementVNode("div", _hoisted_4, [
+          _createElementVNode("div", _hoisted_6, [
             _createVNode(CalendarPanel, {
               modelValue: value.value,
               "onUpdate:modelValue": _cache[2] || (_cache[2] = $event => ((value).value = $event)),
@@ -909,7 +1021,10 @@ return (_ctx, _cache) => {
             "aria-label": "刷新",
             onClick: load
           }, null, 8, ["loading"]),
-          _createElementVNode("div", _hoisted_5, [
+          (!_unref(narrow))
+            ? (_openBlock(), _createElementBlock("div", _hoisted_7))
+            : _createCommentVNode("", true),
+          _createElementVNode("div", _hoisted_8, [
             _createVNode(_component_VBtn, {
               color: "primary",
               variant: "tonal",
@@ -918,7 +1033,7 @@ return (_ctx, _cache) => {
               class: "dt-action",
               onClick: doCollect
             }, {
-              default: _withCtx(() => [...(_cache[6] || (_cache[6] = [
+              default: _withCtx(() => [...(_cache[11] || (_cache[11] = [
                 _createTextVNode("立即采集", -1)
               ]))]),
               _: 1
@@ -931,7 +1046,7 @@ return (_ctx, _cache) => {
               class: "dt-action",
               onClick: doReset
             }, {
-              default: _withCtx(() => [...(_cache[7] || (_cache[7] = [
+              default: _withCtx(() => [...(_cache[12] || (_cache[12] = [
                 _createTextVNode("解除限速", -1)
               ]))]),
               _: 1
@@ -942,7 +1057,7 @@ return (_ctx, _cache) => {
     ]),
     _createVNode(_component_VDivider),
     (actionMsg.value)
-      ? (_openBlock(), _createElementBlock("div", _hoisted_6, [
+      ? (_openBlock(), _createElementBlock("div", _hoisted_9, [
           _createVNode(_component_VAlert, {
             density: "compact",
             variant: "tonal",
@@ -956,48 +1071,52 @@ return (_ctx, _cache) => {
         ]))
       : _createCommentVNode("", true),
     (error.value)
-      ? (_openBlock(), _createElementBlock("div", _hoisted_7, _toDisplayString(error.value), 1))
+      ? (_openBlock(), _createElementBlock("div", _hoisted_10, _toDisplayString(error.value), 1))
       : _createCommentVNode("", true),
-    _createElementVNode("div", _hoisted_8, [
-      _createVNode(_component_VCard, {
-        variant: "tonal",
-        color: "green",
-        class: "dt-card"
-      }, {
-        default: _withCtx(() => [
-          _cache[9] || (_cache[9] = _createElementVNode("div", { class: "dt-kpi-label" }, "上传流量", -1)),
-          _createElementVNode("div", _hoisted_9, _toDisplayString(fmtBytes(totalUp.value)), 1)
-        ]),
-        _: 1
-      }),
-      _createVNode(_component_VCard, {
-        variant: "tonal",
-        color: "blue",
-        class: "dt-card"
-      }, {
-        default: _withCtx(() => [
-          _cache[10] || (_cache[10] = _createElementVNode("div", { class: "dt-kpi-label" }, "下载流量", -1)),
-          _createElementVNode("div", _hoisted_10, _toDisplayString(fmtBytes(totalDown.value)), 1)
-        ]),
-        _: 1
-      }),
-      _createVNode(_component_VCard, {
-        variant: "tonal",
-        class: "dt-card"
-      }, {
-        default: _withCtx(() => [
-          _cache[11] || (_cache[11] = _createElementVNode("div", { class: "dt-kpi-label" }, "分享率", -1)),
-          _createElementVNode("div", _hoisted_11, _toDisplayString(totalDown.value > 0 ? (totalUp.value / totalDown.value).toFixed(2) : '—'), 1)
-        ]),
-        _: 1
-      })
-    ]),
-    _createVNode(_component_VCard, { class: "dt-section" }, {
-      default: _withCtx(() => [
-        _cache[16] || (_cache[16] = _createElementVNode("div", { class: "dt-section-head" }, [
-          _createElementVNode("span", { class: "dt-section-title" }, "上传流量分布（今日 / 本月 / 今年 / 历史总计）")
+    _createElementVNode("div", _hoisted_11, [
+      _createElementVNode("div", _hoisted_12, [
+        _cache[13] || (_cache[13] = _createElementVNode("div", { class: "dt-kpi-top" }, [
+          _createElementVNode("span", { class: "dt-kpi-label" }, "上传流量"),
+          _createElementVNode("span", { class: "dt-kpi-ico" }, "↑")
         ], -1)),
-        _createElementVNode("div", _hoisted_12, [
+        _createElementVNode("div", _hoisted_13, [
+          _createTextVNode(_toDisplayString(upParts.value.val), 1),
+          _createElementVNode("span", _hoisted_14, _toDisplayString(upParts.value.unit), 1)
+        ]),
+        _createElementVNode("div", _hoisted_15, "共 " + _toDisplayString(activeSitesCount.value) + " 个活跃站点", 1)
+      ]),
+      _createElementVNode("div", _hoisted_16, [
+        _cache[14] || (_cache[14] = _createElementVNode("div", { class: "dt-kpi-top" }, [
+          _createElementVNode("span", { class: "dt-kpi-label" }, "下载流量"),
+          _createElementVNode("span", { class: "dt-kpi-ico" }, "↓")
+        ], -1)),
+        _createElementVNode("div", _hoisted_17, [
+          _createTextVNode(_toDisplayString(downParts.value.val), 1),
+          _createElementVNode("span", _hoisted_18, _toDisplayString(downParts.value.unit), 1)
+        ]),
+        _createElementVNode("div", _hoisted_19, _toDisplayString(activeDlCount.value) + " 个下载器汇总", 1)
+      ]),
+      _createElementVNode("div", _hoisted_20, [
+        _cache[15] || (_cache[15] = _createElementVNode("div", { class: "dt-kpi-top" }, [
+          _createElementVNode("span", { class: "dt-kpi-label" }, "分享率"),
+          _createElementVNode("span", { class: "dt-kpi-ico" }, "×")
+        ], -1)),
+        _createElementVNode("div", _hoisted_21, _toDisplayString(ratioVal.value), 1),
+        _createElementVNode("div", _hoisted_22, _toDisplayString(totalDown.value > 0 ? (totalUp.value >= totalDown.value ? '健康 · 高于 1.0' : '偏低 · 低于 1.0') : '暂无下载基数'), 1)
+      ])
+    ]),
+    _createVNode(_component_VCard, {
+      class: "dt-section",
+      variant: "outlined"
+    }, {
+      default: _withCtx(() => [
+        _createElementVNode("div", _hoisted_23, [
+          _cache[16] || (_cache[16] = _createElementVNode("span", { class: "dt-section-title" }, "上传流量分布", -1)),
+          (!_unref(narrow))
+            ? (_openBlock(), _createElementBlock("span", _hoisted_24, "悬停扇区或图例可联动高亮"))
+            : _createCommentVNode("", true)
+        ]),
+        _createElementVNode("div", _hoisted_25, [
           _createElementVNode("div", {
             class: _normalizeClass(["dt-pies", { 'dt-pies-roomy': roomy.value }])
           }, [
@@ -1006,9 +1125,9 @@ return (_ctx, _cache) => {
               class: "dt-pie-card"
             }, {
               default: _withCtx(() => [
-                _createElementVNode("div", _hoisted_13, [
-                  _cache[12] || (_cache[12] = _createElementVNode("span", { class: "dt-pie-title" }, "今日上传", -1)),
-                  _createElementVNode("div", _hoisted_14, [
+                _createElementVNode("div", _hoisted_26, [
+                  _cache[17] || (_cache[17] = _createElementVNode("span", { class: "dt-pie-title" }, "今日上传", -1)),
+                  _createElementVNode("div", _hoisted_27, [
                     _createVNode(CalendarPanel, {
                       modelValue: pieDay.value,
                       "onUpdate:modelValue": _cache[3] || (_cache[3] = $event => ((pieDay).value = $event)),
@@ -1019,10 +1138,9 @@ return (_ctx, _cache) => {
                 ]),
                 _createVNode(PieChart, {
                   items: dayPie.value,
-                  subtitle: pieDay.value,
                   loading: dayPieLoading.value,
                   narrow: _unref(narrow)
-                }, null, 8, ["items", "subtitle", "loading", "narrow"])
+                }, null, 8, ["items", "loading", "narrow"])
               ]),
               _: 1
             }),
@@ -1031,9 +1149,9 @@ return (_ctx, _cache) => {
               class: "dt-pie-card"
             }, {
               default: _withCtx(() => [
-                _createElementVNode("div", _hoisted_15, [
-                  _cache[13] || (_cache[13] = _createElementVNode("span", { class: "dt-pie-title" }, "本月上传", -1)),
-                  _createElementVNode("div", _hoisted_16, [
+                _createElementVNode("div", _hoisted_28, [
+                  _cache[18] || (_cache[18] = _createElementVNode("span", { class: "dt-pie-title" }, "本月上传", -1)),
+                  _createElementVNode("div", _hoisted_29, [
                     _createVNode(CalendarPanel, {
                       modelValue: pieMonth.value,
                       "onUpdate:modelValue": _cache[4] || (_cache[4] = $event => ((pieMonth).value = $event)),
@@ -1044,10 +1162,9 @@ return (_ctx, _cache) => {
                 ]),
                 _createVNode(PieChart, {
                   items: monthPie.value,
-                  subtitle: pieMonth.value,
                   loading: monthPieLoading.value,
                   narrow: _unref(narrow)
-                }, null, 8, ["items", "subtitle", "loading", "narrow"])
+                }, null, 8, ["items", "loading", "narrow"])
               ]),
               _: 1
             }),
@@ -1056,9 +1173,9 @@ return (_ctx, _cache) => {
               class: "dt-pie-card"
             }, {
               default: _withCtx(() => [
-                _createElementVNode("div", _hoisted_17, [
-                  _cache[14] || (_cache[14] = _createElementVNode("span", { class: "dt-pie-title" }, "今年上传", -1)),
-                  _createElementVNode("div", _hoisted_18, [
+                _createElementVNode("div", _hoisted_30, [
+                  _cache[19] || (_cache[19] = _createElementVNode("span", { class: "dt-pie-title" }, "今年上传", -1)),
+                  _createElementVNode("div", _hoisted_31, [
                     _createVNode(CalendarPanel, {
                       modelValue: pieYear.value,
                       "onUpdate:modelValue": _cache[5] || (_cache[5] = $event => ((pieYear).value = $event)),
@@ -1069,10 +1186,9 @@ return (_ctx, _cache) => {
                 ]),
                 _createVNode(PieChart, {
                   items: yearPie.value,
-                  subtitle: pieYear.value,
                   loading: yearPieLoading.value,
                   narrow: _unref(narrow)
-                }, null, 8, ["items", "subtitle", "loading", "narrow"])
+                }, null, 8, ["items", "loading", "narrow"])
               ]),
               _: 1
             }),
@@ -1081,12 +1197,12 @@ return (_ctx, _cache) => {
               class: "dt-pie-card"
             }, {
               default: _withCtx(() => [
-                _cache[15] || (_cache[15] = _createElementVNode("div", { class: "dt-pie-head" }, [
-                  _createElementVNode("span", { class: "dt-pie-title" }, "历史总计上传")
+                _cache[20] || (_cache[20] = _createElementVNode("div", { class: "dt-pie-head" }, [
+                  _createElementVNode("span", { class: "dt-pie-title" }, "历史总计上传"),
+                  _createElementVNode("span", { class: "dt-pie-badge" }, "全部历史")
                 ], -1)),
                 _createVNode(PieChart, {
                   items: allPie.value,
-                  subtitle: "全部历史",
                   loading: allPieLoading.value,
                   narrow: _unref(narrow)
                 }, null, 8, ["items", "loading", "narrow"])
@@ -1098,57 +1214,102 @@ return (_ctx, _cache) => {
       ]),
       _: 1
     }),
-    _createVNode(_component_VCard, { class: "dt-section" }, {
+    _createVNode(_component_VCard, {
+      class: "dt-section",
+      variant: "outlined"
+    }, {
       default: _withCtx(() => [
-        _cache[17] || (_cache[17] = _createElementVNode("div", { class: "dt-section-head" }, [
-          _createElementVNode("span", { class: "dt-section-title" }, "明细数据")
-        ], -1)),
-        _createElementVNode("div", _hoisted_19, [
+        _createElementVNode("div", _hoisted_32, [
+          _cache[21] || (_cache[21] = _createElementVNode("span", { class: "dt-section-title" }, "明细数据", -1)),
+          (records.value.length)
+            ? (_openBlock(), _createElementBlock("span", _hoisted_33, "共 " + _toDisplayString(records.value.length) + " 条记录", 1))
+            : _createCommentVNode("", true)
+        ]),
+        _createElementVNode("div", _hoisted_34, [
           (_unref(narrow))
-            ? (_openBlock(), _createElementBlock("div", _hoisted_20, [
-                (!recordRows.value.length)
-                  ? (_openBlock(), _createElementBlock("div", _hoisted_21, "暂无数据"))
+            ? (_openBlock(), _createElementBlock("div", _hoisted_35, [
+                (!pagedRecords.value.length)
+                  ? (_openBlock(), _createElementBlock("div", _hoisted_36, "暂无数据"))
                   : _createCommentVNode("", true),
-                (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(recordRows.value, (r, i) => {
+                (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(pagedRecords.value, (r, i) => {
                   return (_openBlock(), _createElementBlock("div", {
-                    key: i,
+                    key: `${detailPage.value}-${i}`,
                     class: "dt-rec"
                   }, [
-                    _createElementVNode("div", _hoisted_22, [
-                      _createElementVNode("span", _hoisted_23, _toDisplayString(r.site), 1),
-                      _createElementVNode("span", _hoisted_24, _toDisplayString(r.downloader), 1)
+                    _createElementVNode("div", _hoisted_37, [
+                      _createElementVNode("span", _hoisted_38, _toDisplayString(r.site), 1),
+                      _createElementVNode("div", _hoisted_39, [
+                        _createElementVNode("span", _hoisted_40, _toDisplayString(r.downloader), 1),
+                        _createElementVNode("span", _hoisted_41, "×" + _toDisplayString(fmtRatio(r.uploaded, r.downloaded)), 1)
+                      ])
                     ]),
-                    _createElementVNode("div", _hoisted_25, [
-                      _createElementVNode("span", _hoisted_26, "↑ " + _toDisplayString(fmtBytes(r.uploaded)), 1),
-                      _createElementVNode("span", _hoisted_27, "↓ " + _toDisplayString(fmtBytes(r.downloaded)), 1)
+                    _createElementVNode("div", _hoisted_42, [
+                      _createElementVNode("span", _hoisted_43, "↑ " + _toDisplayString(fmtBytes(r.uploaded)), 1),
+                      _createElementVNode("span", _hoisted_44, "↓ " + _toDisplayString(fmtBytes(r.downloaded)), 1)
                     ])
                   ]))
-                }), 128)),
-                (records.value.length > recordRows.value.length)
-                  ? (_openBlock(), _createElementBlock("div", _hoisted_28, " 共 " + _toDisplayString(records.value.length) + " 条，此处显示前 " + _toDisplayString(recordRows.value.length) + " 条 ", 1))
-                  : _createCommentVNode("", true)
+                }), 128))
               ]))
             : (_openBlock(), _createBlock(_component_VDataTable, {
                 key: 1,
-                items: records.value,
-                "items-per-page": 15,
+                items: pagedRecords.value,
+                "items-per-page": -1,
                 density: "compact",
                 "hide-default-footer": "",
                 headers: [
-            { title: '站点', key: 'site' },
-            { title: '下载器', key: 'downloader' },
-            { title: '上传', key: 'uploaded', align: 'end' },
-            { title: '下载', key: 'downloaded', align: 'end' },
-          ]
+              { title: '站点', key: 'site' },
+              { title: '下载器', key: 'downloader' },
+              { title: '上传', key: 'uploaded', align: 'end' },
+              { title: '下载', key: 'downloaded', align: 'end' },
+              { title: '分享率', key: 'ratio', align: 'end', sortable: false },
+            ]
               }, {
+                "item.downloader": _withCtx(({ item }) => [
+                  _createElementVNode("span", _hoisted_45, _toDisplayString(item.downloader), 1)
+                ]),
                 "item.uploaded": _withCtx(({ item }) => [
-                  _createElementVNode("span", _hoisted_29, _toDisplayString(fmtBytes(item.uploaded)), 1)
+                  _createElementVNode("span", _hoisted_46, _toDisplayString(fmtBytes(item.uploaded)), 1)
                 ]),
                 "item.downloaded": _withCtx(({ item }) => [
-                  _createElementVNode("span", _hoisted_30, _toDisplayString(fmtBytes(item.downloaded)), 1)
+                  _createElementVNode("span", _hoisted_47, _toDisplayString(fmtBytes(item.downloaded)), 1)
+                ]),
+                "item.ratio": _withCtx(({ item }) => [
+                  _createElementVNode("span", _hoisted_48, _toDisplayString(fmtRatio(item.uploaded, item.downloaded)), 1)
                 ]),
                 _: 1
-              }, 8, ["items"]))
+              }, 8, ["items"])),
+          (totalRecords.value > PAGE_SIZE)
+            ? (_openBlock(), _createElementBlock("div", _hoisted_49, [
+                _createElementVNode("span", _hoisted_50, " 第 " + _toDisplayString(pageRangeStart.value) + "–" + _toDisplayString(pageRangeEnd.value) + " 条，共 " + _toDisplayString(totalRecords.value) + " 条 ", 1),
+                _createElementVNode("div", _hoisted_51, [
+                  _createElementVNode("button", {
+                    type: "button",
+                    class: "dt-page-btn",
+                    disabled: detailPage.value <= 1,
+                    onClick: _cache[6] || (_cache[6] = $event => (goPage(1)))
+                  }, "首页", 8, _hoisted_52),
+                  _createElementVNode("button", {
+                    type: "button",
+                    class: "dt-page-btn",
+                    disabled: detailPage.value <= 1,
+                    onClick: _cache[7] || (_cache[7] = $event => (goPage(detailPage.value - 1)))
+                  }, "上一页", 8, _hoisted_53),
+                  _createElementVNode("span", _hoisted_54, _toDisplayString(detailPage.value) + " / " + _toDisplayString(totalPages.value), 1),
+                  _createElementVNode("button", {
+                    type: "button",
+                    class: "dt-page-btn",
+                    disabled: detailPage.value >= totalPages.value,
+                    onClick: _cache[8] || (_cache[8] = $event => (goPage(detailPage.value + 1)))
+                  }, "下一页", 8, _hoisted_55),
+                  _createElementVNode("button", {
+                    type: "button",
+                    class: "dt-page-btn",
+                    disabled: detailPage.value >= totalPages.value,
+                    onClick: _cache[9] || (_cache[9] = $event => (goPage(totalPages.value)))
+                  }, "末页", 8, _hoisted_56)
+                ])
+              ]))
+            : _createCommentVNode("", true)
         ])
       ]),
       _: 1
@@ -1158,6 +1319,6 @@ return (_ctx, _cache) => {
 }
 
 };
-const Page = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-72994ad6"]]);
+const Page = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-30557dfd"]]);
 
 export { Page as default };

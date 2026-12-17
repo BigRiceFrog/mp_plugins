@@ -1,0 +1,92 @@
+
+/* 仪表盘卡片在手机上可能只有 150~300px 宽：整块按容器宽度伸缩，
+   数字用 tabular-nums 且允许换行，不会被卡片裁掉 */
+.dt-dash[data-v-3019b417] {
+  width: 100%;
+  min-width: 0;
+  padding: 10px 12px 12px;
+  box-sizing: border-box;
+}
+.dt-dash-head[data-v-3019b417] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.dt-dash-title[data-v-3019b417] {
+  font-size: 12px;
+  font-weight: 500;
+  opacity: 0.72;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dt-dash-ratio[data-v-3019b417] {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(139, 92, 246, 0.14);
+  color: #8b5cf6;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.dt-dash-rows[data-v-3019b417] { display: flex; flex-direction: column; gap: 5px; min-width: 0;
+}
+.dt-dash-row[data-v-3019b417] {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  font-size: 14px;
+  line-height: 1.45;
+}
+.dt-dash-label[data-v-3019b417] {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  opacity: 0.85;
+}
+.dt-dot[data-v-3019b417] {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+}
+.dt-dot-up[data-v-3019b417] { background: #10b981;
+}
+.dt-dot-down[data-v-3019b417] { background: #3b82f6;
+}
+.dt-dash-val[data-v-3019b417] {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: right;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.dt-dash-bar[data-v-3019b417] {
+  margin-top: 10px;
+  height: 5px;
+  border-radius: 999px;
+  overflow: hidden;
+  display: flex;
+  gap: 2px;
+  background: rgba(128, 128, 128, 0.16);
+}
+.dt-dash-bar-up[data-v-3019b417] { background: #10b981; transition: width 0.25s ease;
+}
+.dt-dash-bar-down[data-v-3019b417] { background: #3b82f6; transition: width 0.25s ease;
+}
+@media (max-width: 360px) {
+.dt-dash[data-v-3019b417] { padding: 8px 10px 10px;
+}
+.dt-dash-row[data-v-3019b417] { font-size: 13px;
+}
+.dt-dash-ratio[data-v-3019b417] { display: none;
+}
+}

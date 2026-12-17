@@ -45,6 +45,17 @@ function todayKey() {
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
 }
 
+const ratioText = computed(() => {
+  if (down.value <= 0) return ''
+  return (up.value / down.value).toFixed(2)
+})
+const upPct = computed(() => {
+  const total = Number(up.value || 0) + Number(down.value || 0)
+  if (total <= 0) return 50
+  return Math.round((Number(up.value || 0) / total) * 100)
+})
+const downPct = computed(() => 100 - upPct.value)
+
 async function load() {
   loading.value = true
   try {
@@ -64,16 +75,23 @@ onMounted(load)
 
 <template>
   <VCard variant="flat" class="dt-dash">
-    <div class="dt-dash-title">今日流量</div>
+    <div class="dt-dash-head">
+      <span class="dt-dash-title">今日流量</span>
+      <span v-if="ratioText" class="dt-dash-ratio">分享率 {{ ratioText }}</span>
+    </div>
     <div class="dt-dash-rows">
       <div class="dt-dash-row">
-        <span class="dt-dash-label"><span class="dt-up">↑</span>上传</span>
+        <span class="dt-dash-label"><span class="dt-dot dt-dot-up" />上传</span>
         <span class="dt-dash-val">{{ fmtBytes(up) }}</span>
       </div>
       <div class="dt-dash-row">
-        <span class="dt-dash-label"><span class="dt-down">↓</span>下载</span>
+        <span class="dt-dash-label"><span class="dt-dot dt-dot-down" />下载</span>
         <span class="dt-dash-val">{{ fmtBytes(down) }}</span>
       </div>
+    </div>
+    <div v-if="up > 0 || down > 0" class="dt-dash-bar" :title="`上传 ${upPct}% / 下载 ${downPct}%`">
+      <div class="dt-dash-bar-up" :style="{ width: upPct + '%' }" />
+      <div class="dt-dash-bar-down" :style="{ width: downPct + '%' }" />
     </div>
   </VCard>
 </template>
@@ -84,18 +102,35 @@ onMounted(load)
 .dt-dash {
   width: 100%;
   min-width: 0;
-  padding: 8px 12px 12px;
+  padding: 10px 12px 12px;
   box-sizing: border-box;
+}
+.dt-dash-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 8px;
 }
 .dt-dash-title {
   font-size: 12px;
-  opacity: 0.7;
-  margin-bottom: 6px;
+  font-weight: 500;
+  opacity: 0.72;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.dt-dash-rows { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.dt-dash-ratio {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(139, 92, 246, 0.14);
+  color: #8b5cf6;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.dt-dash-rows { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 .dt-dash-row {
   display: flex;
   align-items: baseline;
@@ -103,26 +138,47 @@ onMounted(load)
   gap: 8px;
   min-width: 0;
   font-size: 14px;
-  line-height: 1.5;
+  line-height: 1.45;
 }
 .dt-dash-label {
   flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   white-space: nowrap;
   opacity: 0.85;
 }
+.dt-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+}
+.dt-dot-up { background: #10b981; }
+.dt-dot-down { background: #3b82f6; }
 .dt-dash-val {
   flex: 1 1 auto;
   min-width: 0;
   text-align: right;
-  font-weight: 600;
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
-.dt-up { color: #4caf50; }
-.dt-down { color: #2196f3; }
+.dt-dash-bar {
+  margin-top: 10px;
+  height: 5px;
+  border-radius: 999px;
+  overflow: hidden;
+  display: flex;
+  gap: 2px;
+  background: rgba(128, 128, 128, 0.16);
+}
+.dt-dash-bar-up { background: #10b981; transition: width 0.25s ease; }
+.dt-dash-bar-down { background: #3b82f6; transition: width 0.25s ease; }
 
 @media (max-width: 360px) {
-  .dt-dash { padding: 6px 8px 10px; }
+  .dt-dash { padding: 8px 10px 10px; }
   .dt-dash-row { font-size: 13px; }
+  .dt-dash-ratio { display: none; }
 }
 </style>

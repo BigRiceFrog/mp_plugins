@@ -240,8 +240,12 @@ function pickYear(y) {
   overflow: hidden;
 }
 .dt-cal-head {
-  background: linear-gradient(135deg, #6366f1, #7c3aed);
-  color: #fff;
+  background: linear-gradient(
+    135deg,
+    rgb(var(--v-theme-primary, 99 102 241)),
+    rgb(var(--v-theme-primary, 99 102 241) / 0.82)
+  );
+  color: rgb(var(--v-theme-on-primary, 255 255 255));
   padding: 14px 16px 12px;
 }
 .dt-cal-head-label { font-size: 12px; opacity: 0.9; letter-spacing: 0.4px; }
