@@ -809,7 +809,7 @@ class SubscribeRuleNotifier(_PluginBase):
     # 插件图标
     plugin_icon = "QQ_A.png"
     # 插件版本
-    plugin_version = "1.1.2"
+    plugin_version = "1.1.3"
     # 插件作者
     plugin_author = "BigRiceFrog"
     # 作者主页
@@ -1117,6 +1117,88 @@ class SubscribeRuleNotifier(_PluginBase):
             return len(removed)
         except Exception as error:
             logger.warning(f"{self.LOG_TAG}自动清理订阅「{target_name or target_key}」拦截记录失败：{error}")
+            return 0
+
+    def _load_active_subscribe_keys(self) -> Optional[Tuple[set, set, bool]]:
+        """读取 MoviePilot 当前未完成的订阅键集合。
+
+        返回 (active_keys, active_names, has_activity_key)；异常或接口不可用时返回 None，
+        避免误删任何拦截记录。
+        """
+        try:
+            from app.db.subscribe_oper import SubscribeOper
+
+            subs = SubscribeOper().list()
+            if subs is None:
+                return None
+            active_keys = set()
+            active_names = set()
+            has_activity_key = False
+            for sub in subs:
+                state = str(getattr(sub, "state", "") or "").strip().upper()
+                if state in ("C", "COMPLETED", "DONE"):
+                    continue
+                raw_activity_key = getattr(sub, "activity_key", None)
+                if raw_activity_key:
+                    has_activity_key = True
+                    active_keys.add(str(raw_activity_key).strip())
+                sub_id = getattr(sub, "id", None)
+                if sub_id is not None and str(sub_id).strip():
+                    active_keys.add(f"id:{sub_id}")
+                for field in ("name", "keyword"):
+                    val = str(getattr(sub, field, "") or "").strip().lower()
+                    if val:
+                        active_names.add(val)
+            return active_keys, active_names, has_activity_key
+        except Exception as error:
+            logger.warning(f"{self.LOG_TAG}读取活跃订阅列表失败，跳过自动对账清理：{error}")
+            return None
+
+    def _reconcile_completed_subscribes(self) -> int:
+        """对账清理已完成下载入库或已从订阅列表移除的拦截记录。"""
+        if not self._auto_clear_on_download:
+            return 0
+        active = self._load_active_subscribe_keys()
+        if active is None:
+            return 0
+        active_keys, active_names, has_activity_key = active
+        try:
+            with _HISTORY_LOCK:
+                history = self._load_history()
+                if not history:
+                    return 0
+                kept: List[Dict[str, Any]] = []
+                removed: List[Dict[str, Any]] = []
+                for item in history:
+                    item_key = str(item.get("subscribe_key") or "").strip()
+                    item_name = str(item.get("subscription") or "").strip().lower()
+                    if item_key.startswith("id:"):
+                        still_active = item_key in active_keys
+                    elif item_key and has_activity_key:
+                        still_active = item_key in active_keys
+                    elif item_name:
+                        still_active = item_name in active_names
+                    else:
+                        still_active = True
+                    if still_active:
+                        kept.append(item)
+                    else:
+                        removed.append(item)
+                if not removed:
+                    return 0
+                self.save_data("notify_history", kept)
+                dedupe_cleared = self._forget_notified(removed)
+            names = "、".join(
+                str(item.get("subscription") or item.get("subscribe_key") or "未知")
+                for item in removed[:5]
+            )
+            logger.info(
+                f"{self.LOG_TAG}对账发现 {len(removed)} 条订阅已完成或已移除（{names}），"
+                f"已自动删除拦截记录并清除 {dedupe_cleared} 条去重缓存"
+            )
+            return len(removed)
+        except Exception as error:
+            logger.warning(f"{self.LOG_TAG}对账清理已完成订阅记录失败：{error}")
             return 0
 
     def _forget_notified(self, records: List[Dict[str, Any]]) -> int:
@@ -1513,8 +1595,10 @@ class SubscribeRuleNotifier(_PluginBase):
         except Exception as error:
             logger.error(f"{self.LOG_TAG}记录通知历史失败：{error}")
 
-    def _ensure_history_ids(self) -> List[Dict[str, Any]]:
-        """幂等补齐旧记录 ID、结构化明细并按订阅合并重复卡片。"""
+    def _ensure_history_ids(self, reconcile: bool = False) -> List[Dict[str, Any]]:
+        """幂等补齐旧记录 ID、结构化明细并按订阅合并重复卡片，可选对账清理已完成订阅。"""
+        if reconcile:
+            self._reconcile_completed_subscribes()
         with _HISTORY_LOCK:
             history, changed = _compact_history(self._load_history())
             if changed:
@@ -1648,7 +1732,7 @@ class SubscribeRuleNotifier(_PluginBase):
     def get_page(self) -> List[dict]:
         """渲染详情页：按订阅合并展示拦截记录，支持筛选、搜索、分页、重推与删除。"""
         history = sorted(
-            self._ensure_history_ids(),
+            self._ensure_history_ids(reconcile=True),
             key=lambda item: float(item.get("time") or 0),
             reverse=True,
         )
@@ -1906,7 +1990,7 @@ class SubscribeRuleNotifier(_PluginBase):
                                                         "props": {
                                                             "model": "auto_clear_on_download",
                                                             "label": "命中下载后自动清除记录",
-                                                            "hint": "订阅命中并提交下载后，自动删除该订阅的拦截提醒记录",
+                                                            "hint": "订阅命中下载、完成入库或被移除后，自动删除该订阅的拦截提醒记录",
                                                             "persistent-hint": True,
                                                             "class": "mt-2",
                                                         },
