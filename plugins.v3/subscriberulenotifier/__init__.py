@@ -809,7 +809,7 @@ class SubscribeRuleNotifier(_PluginBase):
     # 插件图标
     plugin_icon = "QQ_A.png"
     # 插件版本
-    plugin_version = "1.1.1"
+    plugin_version = "1.1.2"
     # 插件作者
     plugin_author = "BigRiceFrog"
     # 作者主页
@@ -831,6 +831,8 @@ class SubscribeRuleNotifier(_PluginBase):
     _wecom_webhook = ""
     # 仅在本轮没有任何资源通过规则时提醒
     _only_when_none_passed = True
+    # 订阅命中并开始下载后，自动删除该订阅的拦截提醒记录
+    _auto_clear_on_download = True
     # 需要提醒的拦截原因：rule=优先级过滤规则，filter=订阅筛选条件，best_version=洗版/升级范围
     _notify_scope: List[str] = ["rule", "filter"]
     # 同一资源的去重天数
@@ -850,6 +852,7 @@ class SubscribeRuleNotifier(_PluginBase):
             self._channels = self._normalize_channels(channels)
             self._wecom_webhook = str(config.get("wecom_webhook") or "").strip()
             self._only_when_none_passed = bool(config.get("only_when_none_passed", True))
+            self._auto_clear_on_download = bool(config.get("auto_clear_on_download", True))
             scope = config.get("notify_scope")
             self._notify_scope = list(scope) if isinstance(scope, list) and scope else ["rule", "filter"]
             self._dedupe_days = self._to_int(config.get("dedupe_days"), 30, 1, 365)
@@ -860,6 +863,7 @@ class SubscribeRuleNotifier(_PluginBase):
                 "channels": self._channels,
                 "wecom_webhook": self._wecom_webhook,
                 "only_when_none_passed": self._only_when_none_passed,
+                "auto_clear_on_download": self._auto_clear_on_download,
                 "notify_scope": self._notify_scope,
                 "dedupe_days": str(self._dedupe_days),
                 "max_items": str(self._max_items),
@@ -925,8 +929,12 @@ class SubscribeRuleNotifier(_PluginBase):
         if not self._enabled or getattr(run, "kind", "") != "search":
             return
         snapshot = run.snapshot()
-        # 有资源已经通过规则或已提交下载时，下载链路并未被规则整体拦截，不再单独提醒
         counts = snapshot.counts or {}
+        subscribe = getattr(run, "subscribe", None)
+        # 订阅命中并已提交下载时，自动清理该订阅的历史拦截提醒记录及去重缓存
+        if counts.get("submitted", 0) and self._auto_clear_on_download:
+            self._clear_history_for_subscribe(subscribe)
+        # 有资源已经通过规则或已提交下载时，下载链路并未被规则整体拦截，不再单独提醒
         if self._only_when_none_passed and (
             counts.get("qualified", 0) or counts.get("submitted", 0)
         ):
@@ -1073,6 +1081,43 @@ class SubscribeRuleNotifier(_PluginBase):
         except Exception as error:
             logger.error(f"{self.LOG_TAG}删除通知记录失败：{error}")
             return {"success": False, "message": str(error)}
+
+    def _clear_history_for_subscribe(self, subscribe: Any) -> int:
+        """订阅命中并提交下载后，自动删除该订阅的拦截提醒记录并回收去重缓存。"""
+        if subscribe is None:
+            return 0
+        target_key = _subscribe_key(subscribe)
+        target_name = str(getattr(subscribe, "name", None) or getattr(subscribe, "keyword", None) or "").strip()
+        try:
+            with _HISTORY_LOCK:
+                history = self._load_history()
+                if not history:
+                    return 0
+                kept: List[Dict[str, Any]] = []
+                removed: List[Dict[str, Any]] = []
+                for item in history:
+                    item_key = str(item.get("subscribe_key") or "").strip()
+                    item_name = str(item.get("subscription") or "").strip()
+                    matched = bool(
+                        (target_key and item_key and item_key == target_key)
+                        or (not item_key and target_name and item_name == target_name)
+                    )
+                    if matched:
+                        removed.append(item)
+                    else:
+                        kept.append(item)
+                if not removed:
+                    return 0
+                self.save_data("notify_history", kept)
+                dedupe_cleared = self._forget_notified(removed)
+            logger.info(
+                f"{self.LOG_TAG}订阅「{target_name or target_key}」已命中下载，"
+                f"自动删除 {len(removed)} 条拦截提醒记录（同步清除 {dedupe_cleared} 条去重缓存）"
+            )
+            return len(removed)
+        except Exception as error:
+            logger.warning(f"{self.LOG_TAG}自动清理订阅「{target_name or target_key}」拦截记录失败：{error}")
+            return 0
 
     def _forget_notified(self, records: List[Dict[str, Any]]) -> int:
         """按被删除的记录清除去重缓存，返回清除的条数。"""
@@ -1855,7 +1900,17 @@ class SubscribeRuleNotifier(_PluginBase):
                                                             "hint": "本轮有资源成功通过规则并进入下载时不提醒",
                                                             "persistent-hint": True,
                                                         },
-                                                    }
+                                                    },
+                                                    {
+                                                        "component": "VSwitch",
+                                                        "props": {
+                                                            "model": "auto_clear_on_download",
+                                                            "label": "命中下载后自动清除记录",
+                                                            "hint": "订阅命中并提交下载后，自动删除该订阅的拦截提醒记录",
+                                                            "persistent-hint": True,
+                                                            "class": "mt-2",
+                                                        },
+                                                    },
                                                 ],
                                             },
                                             {
@@ -1985,6 +2040,7 @@ class SubscribeRuleNotifier(_PluginBase):
             "channels": ["qq"],
             "wecom_webhook": "",
             "only_when_none_passed": True,
+            "auto_clear_on_download": True,
             "notify_scope": ["rule", "filter"],
             "dedupe_days": "30",
             "max_items": "10",
