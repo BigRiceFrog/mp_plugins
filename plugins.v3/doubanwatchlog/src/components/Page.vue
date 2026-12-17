@@ -6,6 +6,8 @@ const props = defineProps({
   pluginId: { type: String, default: 'DouBanWatchLog' },
 })
 
+const emit = defineEmits(['action', 'switch', 'close'])
+
 const MONTHS_PER_PAGE = 6
 const RATING_LABELS = {
   1: '很差',
@@ -218,7 +220,7 @@ onMounted(() => load(true))
 </script>
 
 <template>
-  <VContainer fluid class="pa-4">
+  <VContainer fluid class="pa-4 pb-16">
     <div class="d-flex flex-wrap align-center ga-2 mb-3">
       <div class="text-h6 mr-1">豆瓣档案</div>
       <VChip
@@ -459,6 +461,15 @@ onMounted(() => load(true))
       已显示全部月份
     </div>
 
+    <VBtn
+      icon="mdi-cog"
+      color="primary"
+      variant="elevated"
+      class="fab-settings"
+      title="插件设置"
+      @click="emit('switch')"
+    />
+
     <VSnackbar v-model="snackbar.show" :color="snackbar.color" :timeout="2400" location="bottom">
       {{ snackbar.text }}
     </VSnackbar>
@@ -569,5 +580,13 @@ onMounted(() => load(true))
 .rating-hint {
   white-space: nowrap;
   font-size: 11px;
+}
+
+.fab-settings {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 20;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
 }
 </style>

@@ -715,7 +715,17 @@ class DouBanWatchLog(_PluginBase):
             return None
         years = self._season_years_map(media, seasons.keys())
         matches = [n for n in seasons if years.get(n) == expected_year]
-        return matches[0] if len(matches) == 1 else None
+        if len(matches) == 1:
+            return matches[0]
+        if not matches and expected_year.isdigit():
+            target_year = int(expected_year)
+            near = [
+                n for n in seasons
+                if str(years.get(n) or "").isdigit() and abs(int(years[n]) - target_year) == 1
+            ]
+            if len(near) == 1:
+                return near[0]
+        return None
 
     def _wishlist_candidates(self, title: str, direct_media, mtype, expected_year: str,
                              explicit: Optional[int] = None, notes: Optional[List[str]] = None):
@@ -910,11 +920,13 @@ class DouBanWatchLog(_PluginBase):
                 hits.append((2, int(preferred)))
             if year_season is not None and int(year_season) in seasons:
                 hits.append((1, int(year_season)))
-            # 单季剧集兜底：无续季标记且非空壳的直连条目只有 1 季时，允许直接选该季
+            # 无续季标记且非空壳的直连条目：只有 1 季，或与母剧同名且含第 1 季时兜底选 S1
             if (not hits and kind == "direct" and not self._is_shell(media)
-                    and explicit is None and not keyword and len(seasons) == 1):
-                sole_season = next(iter(seasons))
-                hits.append((0, sole_season))
+                    and explicit is None and not keyword):
+                if len(seasons) == 1:
+                    hits.append((0, next(iter(seasons))))
+                elif 1 in seasons and self._normalize_media_name(title) == self._normalize_media_name(mtitle):
+                    hits.append((0, 1))
             if not hits:
                 if explicit is not None and explicit >= 2 and explicit not in seasons:
                     reasons.append(f"已匹配《{mtitle}》(TMDB {mid})，但 TMDB 尚未收录第 {explicit} 季")
