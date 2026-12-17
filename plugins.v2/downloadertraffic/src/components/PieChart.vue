@@ -3,8 +3,8 @@ import { computed, ref, onUnmounted } from 'vue'
 
 // 纯 SVG 实心饼图（不依赖第三方图表库）：
 // - items: [{label, value}]，内部按 value 从大到小排序
-// - 主题自适应描边 + 悬停弹出 + 扇区与图例双向联动高亮
-// - 统一深色半透明 Tooltip + 左侧色点，避免浅色扇区白字对比度不足
+// - 主题自适应描边 + 悬停/点按弹出 + 扇区与图例双向联动高亮
+// - 区分 mouse hover 与 touch/click，修复移动端 pointerenter+pointerdown 连发立即抵消的 bug
 const props = defineProps({
   items: { type: Array, default: () => [] },
   title: { type: String, default: '' },
@@ -59,7 +59,6 @@ const segments = computed(() => {
 })
 
 function slicePath(s) {
-  // 单一站点占满 100% 时用整圆路径，避免 SVG arc 起终点重合不绘制
   if (s.a2 - s.a1 >= 2 * Math.PI - 0.0001) {
     return `M ${CX} ${CY - R} A ${R} ${R} 0 1 1 ${CX} ${CY + R} A ${R} ${R} 0 1 1 ${CX} ${CY - R} Z`
   }
@@ -74,7 +73,6 @@ function labelPos(s) {
   const lr = R * 0.62
   return { x: CX + lr * Math.sin(s.mid), y: CY - lr * Math.cos(s.mid) }
 }
-// 扇区角度足够大才标百分比；窄屏图例已给出数值，直接不标
 function showLabel(s) {
   if (props.narrow) return false
   return s.a2 - s.a1 > 0.42
@@ -91,36 +89,53 @@ function fmtBytes(n) {
   return num + ' B'
 }
 
-// ---------- 双向联动高亮 & Tooltip ----------
+// ---------- 双向联动高亮 & Tooltip（桌面 hover / 移动端 click） ----------
 const activeIdx = ref(null)
+const pinnedIdx = ref(null)
 let hideTimer = null
 
+const currentIdx = computed(() => (pinnedIdx.value !== null ? pinnedIdx.value : activeIdx.value))
+
 const activeItem = computed(() => {
-  if (activeIdx.value === null) return null
-  const s = segments.value[activeIdx.value]
+  if (currentIdx.value === null) return null
+  const s = segments.value[currentIdx.value]
   if (!s) return null
   return {
     label: s.label,
     value: s.value,
     pct: pct(s.value).toFixed(1),
-    color: PALETTE[activeIdx.value % PALETTE.length],
+    color: PALETTE[currentIdx.value % PALETTE.length],
   }
 })
 
-function onEnter(i) {
-  clearTimeout(hideTimer)
+// 仅响应鼠标悬停；触屏上 pointerenter 会紧跟点击触发，忽略以避免立即抵消
+function onMouseEnter(e, i) {
+  if (e && e.pointerType && e.pointerType !== 'mouse') return
+  if (pinnedIdx.value !== null) return
   activeIdx.value = i
 }
-function onTap(e, i) {
-  if (e && e.pointerType === 'mouse') return
-  clearTimeout(hideTimer)
-  activeIdx.value = activeIdx.value === i ? null : i
-  if (activeIdx.value !== null) {
-    hideTimer = setTimeout(() => { activeIdx.value = null }, 2400)
-  }
-}
-function onLeave(e) {
+function onMouseLeave(e) {
   if (e && e.pointerType && e.pointerType !== 'mouse') return
+  activeIdx.value = null
+}
+// 移动端 / 桌面点击：锁定高亮并显示 3 秒（再点同一项则取消）
+function onSelect(i) {
+  clearTimeout(hideTimer)
+  if (pinnedIdx.value === i) {
+    pinnedIdx.value = null
+    activeIdx.value = null
+    return
+  }
+  pinnedIdx.value = i
+  activeIdx.value = i
+  hideTimer = setTimeout(() => {
+    pinnedIdx.value = null
+    activeIdx.value = null
+  }, 3000)
+}
+function clearSelect() {
+  clearTimeout(hideTimer)
+  pinnedIdx.value = null
   activeIdx.value = null
 }
 onUnmounted(() => { clearTimeout(hideTimer) })
@@ -135,8 +150,8 @@ onUnmounted(() => { clearTimeout(hideTimer) })
     </div>
     <div v-if="sorted.length === 0" class="pc-empty">{{ loading ? '加载中...' : emptyText }}</div>
     <div v-else class="pc-body">
-      <div class="pc-svg-wrap" @pointerleave="onLeave">
-        <div v-if="activeItem" class="pc-tip">
+      <div class="pc-svg-wrap" @pointerleave="onMouseLeave">
+        <div v-if="activeItem" class="pc-tip" @click.stop="clearSelect">
           <span class="pc-tip-dot" :style="{ background: activeItem.color }" />
           <span class="pc-tip-name">{{ activeItem.label }}</span>
           <span class="pc-tip-val">{{ fmtBytes(activeItem.value) }} ({{ activeItem.pct }}%)</span>
@@ -144,38 +159,43 @@ onUnmounted(() => { clearTimeout(hideTimer) })
         <svg
           :viewBox="`0 0 ${SIZE} ${SIZE}`"
           class="pc-svg"
-          :class="{ 'has-hover': activeIdx !== null }"
+          :class="{ 'has-hover': currentIdx !== null }"
         >
           <g v-for="(s, i) in segments" :key="s.label">
             <path
               class="pc-slice"
-              :class="{ 'is-active': activeIdx === i }"
+              :class="{ 'is-active': currentIdx === i }"
               :d="slicePath(s)"
               :fill="PALETTE[i % PALETTE.length]"
-              :style="activeIdx === i ? { transform: `translate(${s.dx}px, ${s.dy}px)` } : undefined"
-              @pointerenter="onEnter(i)"
-              @pointerdown="onTap($event, i)"
+              :style="currentIdx === i ? { transform: `translate(${s.dx}px, ${s.dy}px)` } : undefined"
+              role="button"
+              :aria-label="`${s.label} ${fmtBytes(s.value)}`"
+              @pointerenter="onMouseEnter($event, i)"
+              @click.stop="onSelect(i)"
             />
             <text
               v-if="showLabel(s)"
               :x="labelPos(s).x"
               :y="labelPos(s).y"
               class="pc-slice-label"
-              :class="{ 'is-active': activeIdx === i }"
+              :class="{ 'is-active': currentIdx === i }"
               text-anchor="middle"
               dominant-baseline="middle"
             >{{ Math.round(pct(s.value)) }}%</text>
           </g>
         </svg>
       </div>
-      <div class="pc-legend" :class="{ 'has-hover': activeIdx !== null }" @pointerleave="onLeave">
+      <div class="pc-legend" :class="{ 'has-hover': currentIdx !== null }" @pointerleave="onMouseLeave">
         <div
           v-for="(s, i) in sorted"
           :key="s.label"
           class="pc-legend-item"
-          :class="{ 'is-active': activeIdx === i }"
-          @pointerenter="onEnter(i)"
-          @pointerdown="onTap($event, i)"
+          :class="{ 'is-active': currentIdx === i }"
+          role="button"
+          tabindex="0"
+          @pointerenter="onMouseEnter($event, i)"
+          @click.stop="onSelect(i)"
+          @keydown.enter.prevent="onSelect(i)"
         >
           <div class="pc-row-top">
             <span class="pc-dot" :style="{ background: PALETTE[i % PALETTE.length] }" />
@@ -238,6 +258,8 @@ onUnmounted(() => { clearTimeout(hideTimer) })
   width: 220px;
   height: 220px;
   margin-inline: auto;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
 }
 .pc-svg {
   width: 100%;
@@ -251,6 +273,8 @@ onUnmounted(() => { clearTimeout(hideTimer) })
   stroke-width: 1.5;
   stroke-linejoin: round;
   cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
   transition: opacity 0.16s ease, transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), filter 0.16s ease;
 }
 .pc-svg.has-hover .pc-slice { opacity: 0.36; }
@@ -285,7 +309,6 @@ onUnmounted(() => { clearTimeout(hideTimer) })
   font-size: 12px;
   line-height: 1.2;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.34);
-  pointer-events: none;
   white-space: nowrap;
   z-index: 10;
   max-width: calc(100vw - 48px);
@@ -315,14 +338,16 @@ onUnmounted(() => { clearTimeout(hideTimer) })
   display: flex;
   flex-direction: column;
   gap: 3px;
-  padding: 4px 6px;
+  padding: 5px 6px;
   border-radius: 7px;
   cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
   transition: background 0.14s ease, opacity 0.14s ease;
 }
 .pc-legend-item:hover,
 .pc-legend-item.is-active {
-  background: rgba(128, 128, 128, 0.1);
+  background: rgba(128, 128, 128, 0.12);
 }
 .pc-legend.has-hover .pc-legend-item:not(.is-active) { opacity: 0.42; }
 .pc-row-top {
@@ -365,11 +390,13 @@ onUnmounted(() => { clearTimeout(hideTimer) })
 .pc-bar-fill { height: 100%; border-radius: 99px; }
 
 .pc-narrow .pc-svg-wrap { flex: 0 0 190px; width: 190px; height: 190px; }
+.pc-narrow .pc-tip { top: 8px; transform: translate(-50%, 0); }
 .pc-narrow .pc-legend {
   flex: 1 1 100%;
-  max-height: calc(10 * 32px);
+  max-height: calc(10 * 36px);
   overscroll-behavior: contain;
 }
+.pc-narrow .pc-legend-item { padding: 7px 6px; }
 .pc-narrow .pc-more {
   flex: 1 1 100%;
   font-size: 11.5px;

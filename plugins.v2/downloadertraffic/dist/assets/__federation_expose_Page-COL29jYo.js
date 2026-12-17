@@ -32,7 +32,7 @@ const _hoisted_16$2 = {
 };
 const _hoisted_17$2 = { class: "dt-m-grid" };
 const _hoisted_18$2 = ["onClick"];
-const _hoisted_19$2 = { class: "dt-cal-foot" };
+const _hoisted_19$1 = { class: "dt-cal-foot" };
 
 const {ref: ref$2,computed: computed$2,watch: watch$1} = await importShared('vue');
 
@@ -289,7 +289,7 @@ return (_ctx, _cache) => {
                     }), 128))
                   ])
                 ])),
-          _createElementVNode$2("div", _hoisted_19$2, [
+          _createElementVNode$2("div", _hoisted_19$1, [
             _createVNode$1(_component_VBtn, {
               size: "small",
               variant: "text",
@@ -323,7 +323,7 @@ return (_ctx, _cache) => {
 };
 const CalendarPanel = /*#__PURE__*/_export_sfc(_sfc_main$2, [['__scopeId',"data-v-f6197916"]]);
 
-const {toDisplayString:_toDisplayString$1,openBlock:_openBlock$1,createElementBlock:_createElementBlock$1,createCommentVNode:_createCommentVNode$1,normalizeStyle:_normalizeStyle,createElementVNode:_createElementVNode$1,renderList:_renderList$1,Fragment:_Fragment$1,normalizeClass:_normalizeClass$1} = await importShared('vue');
+const {toDisplayString:_toDisplayString$1,openBlock:_openBlock$1,createElementBlock:_createElementBlock$1,createCommentVNode:_createCommentVNode$1,normalizeStyle:_normalizeStyle,createElementVNode:_createElementVNode$1,withModifiers:_withModifiers,renderList:_renderList$1,Fragment:_Fragment$1,normalizeClass:_normalizeClass$1,withKeys:_withKeys} = await importShared('vue');
 
 
 const _hoisted_1$1 = {
@@ -350,22 +350,18 @@ const _hoisted_6$1 = {
   key: 2,
   class: "pc-body"
 };
-const _hoisted_7$1 = {
-  key: 0,
-  class: "pc-tip"
-};
-const _hoisted_8$1 = { class: "pc-tip-name" };
-const _hoisted_9$1 = { class: "pc-tip-val" };
-const _hoisted_10$1 = ["viewBox"];
-const _hoisted_11$1 = ["d", "fill", "onPointerenter", "onPointerdown"];
-const _hoisted_12$1 = ["x", "y"];
-const _hoisted_13$1 = ["onPointerenter", "onPointerdown"];
-const _hoisted_14$1 = { class: "pc-row-top" };
-const _hoisted_15$1 = ["title"];
-const _hoisted_16$1 = { class: "pc-val" };
-const _hoisted_17$1 = { class: "pc-pct" };
-const _hoisted_18$1 = { class: "pc-bar-track" };
-const _hoisted_19$1 = {
+const _hoisted_7$1 = { class: "pc-tip-name" };
+const _hoisted_8$1 = { class: "pc-tip-val" };
+const _hoisted_9$1 = ["viewBox"];
+const _hoisted_10$1 = ["d", "fill", "aria-label", "onPointerenter", "onClick"];
+const _hoisted_11$1 = ["x", "y"];
+const _hoisted_12$1 = ["onPointerenter", "onClick", "onKeydown"];
+const _hoisted_13$1 = { class: "pc-row-top" };
+const _hoisted_14$1 = ["title"];
+const _hoisted_15$1 = { class: "pc-val" };
+const _hoisted_16$1 = { class: "pc-pct" };
+const _hoisted_17$1 = { class: "pc-bar-track" };
+const _hoisted_18$1 = {
   key: 0,
   class: "pc-more"
 };
@@ -375,8 +371,8 @@ const {computed: computed$1,ref: ref$1,onUnmounted} = await importShared('vue');
 
 // 纯 SVG 实心饼图（不依赖第三方图表库）：
 // - items: [{label, value}]，内部按 value 从大到小排序
-// - 主题自适应描边 + 悬停弹出 + 扇区与图例双向联动高亮
-// - 统一深色半透明 Tooltip + 左侧色点，避免浅色扇区白字对比度不足
+// - 主题自适应描边 + 悬停/点按弹出 + 扇区与图例双向联动高亮
+// - 区分 mouse hover 与 touch/click，修复移动端 pointerenter+pointerdown 连发立即抵消的 bug
 const SIZE = 240;
 const R = 108;
 
@@ -437,7 +433,6 @@ const segments = computed$1(() => {
 });
 
 function slicePath(s) {
-  // 单一站点占满 100% 时用整圆路径，避免 SVG arc 起终点重合不绘制
   if (s.a2 - s.a1 >= 2 * Math.PI - 0.0001) {
     return `M ${CX} ${CY - R} A ${R} ${R} 0 1 1 ${CX} ${CY + R} A ${R} ${R} 0 1 1 ${CX} ${CY - R} Z`
   }
@@ -452,7 +447,6 @@ function labelPos(s) {
   const lr = R * 0.62;
   return { x: CX + lr * Math.sin(s.mid), y: CY - lr * Math.cos(s.mid) }
 }
-// 扇区角度足够大才标百分比；窄屏图例已给出数值，直接不标
 function showLabel(s) {
   if (props.narrow) return false
   return s.a2 - s.a1 > 0.42
@@ -469,36 +463,53 @@ function fmtBytes(n) {
   return num + ' B'
 }
 
-// ---------- 双向联动高亮 & Tooltip ----------
+// ---------- 双向联动高亮 & Tooltip（桌面 hover / 移动端 click） ----------
 const activeIdx = ref$1(null);
+const pinnedIdx = ref$1(null);
 let hideTimer = null;
 
+const currentIdx = computed$1(() => (pinnedIdx.value !== null ? pinnedIdx.value : activeIdx.value));
+
 const activeItem = computed$1(() => {
-  if (activeIdx.value === null) return null
-  const s = segments.value[activeIdx.value];
+  if (currentIdx.value === null) return null
+  const s = segments.value[currentIdx.value];
   if (!s) return null
   return {
     label: s.label,
     value: s.value,
     pct: pct(s.value).toFixed(1),
-    color: PALETTE[activeIdx.value % PALETTE.length],
+    color: PALETTE[currentIdx.value % PALETTE.length],
   }
 });
 
-function onEnter(i) {
-  clearTimeout(hideTimer);
+// 仅响应鼠标悬停；触屏上 pointerenter 会紧跟点击触发，忽略以避免立即抵消
+function onMouseEnter(e, i) {
+  if (e && e.pointerType && e.pointerType !== 'mouse') return
+  if (pinnedIdx.value !== null) return
   activeIdx.value = i;
 }
-function onTap(e, i) {
-  if (e && e.pointerType === 'mouse') return
-  clearTimeout(hideTimer);
-  activeIdx.value = activeIdx.value === i ? null : i;
-  if (activeIdx.value !== null) {
-    hideTimer = setTimeout(() => { activeIdx.value = null; }, 2400);
-  }
-}
-function onLeave(e) {
+function onMouseLeave(e) {
   if (e && e.pointerType && e.pointerType !== 'mouse') return
+  activeIdx.value = null;
+}
+// 移动端 / 桌面点击：锁定高亮并显示 3 秒（再点同一项则取消）
+function onSelect(i) {
+  clearTimeout(hideTimer);
+  if (pinnedIdx.value === i) {
+    pinnedIdx.value = null;
+    activeIdx.value = null;
+    return
+  }
+  pinnedIdx.value = i;
+  activeIdx.value = i;
+  hideTimer = setTimeout(() => {
+    pinnedIdx.value = null;
+    activeIdx.value = null;
+  }, 3000);
+}
+function clearSelect() {
+  clearTimeout(hideTimer);
+  pinnedIdx.value = null;
   activeIdx.value = null;
 }
 onUnmounted(() => { clearTimeout(hideTimer); });
@@ -525,60 +536,69 @@ return (_ctx, _cache) => {
       : (_openBlock$1(), _createElementBlock$1("div", _hoisted_6$1, [
           _createElementVNode$1("div", {
             class: "pc-svg-wrap",
-            onPointerleave: onLeave
+            onPointerleave: onMouseLeave
           }, [
             (activeItem.value)
-              ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_7$1, [
+              ? (_openBlock$1(), _createElementBlock$1("div", {
+                  key: 0,
+                  class: "pc-tip",
+                  onClick: _withModifiers(clearSelect, ["stop"])
+                }, [
                   _createElementVNode$1("span", {
                     class: "pc-tip-dot",
                     style: _normalizeStyle({ background: activeItem.value.color })
                   }, null, 4),
-                  _createElementVNode$1("span", _hoisted_8$1, _toDisplayString$1(activeItem.value.label), 1),
-                  _createElementVNode$1("span", _hoisted_9$1, _toDisplayString$1(fmtBytes(activeItem.value.value)) + " (" + _toDisplayString$1(activeItem.value.pct) + "%)", 1)
+                  _createElementVNode$1("span", _hoisted_7$1, _toDisplayString$1(activeItem.value.label), 1),
+                  _createElementVNode$1("span", _hoisted_8$1, _toDisplayString$1(fmtBytes(activeItem.value.value)) + " (" + _toDisplayString$1(activeItem.value.pct) + "%)", 1)
                 ]))
               : _createCommentVNode$1("", true),
             (_openBlock$1(), _createElementBlock$1("svg", {
               viewBox: `0 0 ${SIZE} ${SIZE}`,
-              class: _normalizeClass$1(["pc-svg", { 'has-hover': activeIdx.value !== null }])
+              class: _normalizeClass$1(["pc-svg", { 'has-hover': currentIdx.value !== null }])
             }, [
               (_openBlock$1(true), _createElementBlock$1(_Fragment$1, null, _renderList$1(segments.value, (s, i) => {
                 return (_openBlock$1(), _createElementBlock$1("g", {
                   key: s.label
                 }, [
                   _createElementVNode$1("path", {
-                    class: _normalizeClass$1(["pc-slice", { 'is-active': activeIdx.value === i }]),
+                    class: _normalizeClass$1(["pc-slice", { 'is-active': currentIdx.value === i }]),
                     d: slicePath(s),
                     fill: PALETTE[i % PALETTE.length],
-                    style: _normalizeStyle(activeIdx.value === i ? { transform: `translate(${s.dx}px, ${s.dy}px)` } : undefined),
-                    onPointerenter: $event => (onEnter(i)),
-                    onPointerdown: $event => (onTap($event, i))
-                  }, null, 46, _hoisted_11$1),
+                    style: _normalizeStyle(currentIdx.value === i ? { transform: `translate(${s.dx}px, ${s.dy}px)` } : undefined),
+                    role: "button",
+                    "aria-label": `${s.label} ${fmtBytes(s.value)}`,
+                    onPointerenter: $event => (onMouseEnter($event, i)),
+                    onClick: _withModifiers($event => (onSelect(i)), ["stop"])
+                  }, null, 46, _hoisted_10$1),
                   (showLabel(s))
                     ? (_openBlock$1(), _createElementBlock$1("text", {
                         key: 0,
                         x: labelPos(s).x,
                         y: labelPos(s).y,
-                        class: _normalizeClass$1(["pc-slice-label", { 'is-active': activeIdx.value === i }]),
+                        class: _normalizeClass$1(["pc-slice-label", { 'is-active': currentIdx.value === i }]),
                         "text-anchor": "middle",
                         "dominant-baseline": "middle"
-                      }, _toDisplayString$1(Math.round(pct(s.value))) + "%", 11, _hoisted_12$1))
+                      }, _toDisplayString$1(Math.round(pct(s.value))) + "%", 11, _hoisted_11$1))
                     : _createCommentVNode$1("", true)
                 ]))
               }), 128))
-            ], 10, _hoisted_10$1))
+            ], 10, _hoisted_9$1))
           ], 32),
           _createElementVNode$1("div", {
-            class: _normalizeClass$1(["pc-legend", { 'has-hover': activeIdx.value !== null }]),
-            onPointerleave: onLeave
+            class: _normalizeClass$1(["pc-legend", { 'has-hover': currentIdx.value !== null }]),
+            onPointerleave: onMouseLeave
           }, [
             (_openBlock$1(true), _createElementBlock$1(_Fragment$1, null, _renderList$1(sorted.value, (s, i) => {
               return (_openBlock$1(), _createElementBlock$1("div", {
                 key: s.label,
-                class: _normalizeClass$1(["pc-legend-item", { 'is-active': activeIdx.value === i }]),
-                onPointerenter: $event => (onEnter(i)),
-                onPointerdown: $event => (onTap($event, i))
+                class: _normalizeClass$1(["pc-legend-item", { 'is-active': currentIdx.value === i }]),
+                role: "button",
+                tabindex: "0",
+                onPointerenter: $event => (onMouseEnter($event, i)),
+                onClick: _withModifiers($event => (onSelect(i)), ["stop"]),
+                onKeydown: _withKeys(_withModifiers($event => (onSelect(i)), ["prevent"]), ["enter"])
               }, [
-                _createElementVNode$1("div", _hoisted_14$1, [
+                _createElementVNode$1("div", _hoisted_13$1, [
                   _createElementVNode$1("span", {
                     class: "pc-dot",
                     style: _normalizeStyle({ background: PALETTE[i % PALETTE.length] })
@@ -586,21 +606,21 @@ return (_ctx, _cache) => {
                   _createElementVNode$1("span", {
                     class: "pc-name",
                     title: s.label
-                  }, _toDisplayString$1(s.label), 9, _hoisted_15$1),
-                  _createElementVNode$1("span", _hoisted_16$1, _toDisplayString$1(fmtBytes(s.value)), 1),
-                  _createElementVNode$1("span", _hoisted_17$1, _toDisplayString$1(pct(s.value).toFixed(1)) + "%", 1)
+                  }, _toDisplayString$1(s.label), 9, _hoisted_14$1),
+                  _createElementVNode$1("span", _hoisted_15$1, _toDisplayString$1(fmtBytes(s.value)), 1),
+                  _createElementVNode$1("span", _hoisted_16$1, _toDisplayString$1(pct(s.value).toFixed(1)) + "%", 1)
                 ]),
-                _createElementVNode$1("div", _hoisted_18$1, [
+                _createElementVNode$1("div", _hoisted_17$1, [
                   _createElementVNode$1("div", {
                     class: "pc-bar-fill",
                     style: _normalizeStyle({ width: pct(s.value).toFixed(1) + '%', background: PALETTE[i % PALETTE.length] })
                   }, null, 4)
                 ])
-              ], 42, _hoisted_13$1))
+              ], 42, _hoisted_12$1))
             }), 128))
           ], 34),
           (__props.narrow && sorted.value.length > LEGEND_MAX_ROWS)
-            ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_19$1, " 共 " + _toDisplayString$1(sorted.value.length) + " 个站点，上下滑动查看 ", 1))
+            ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_18$1, " 共 " + _toDisplayString$1(sorted.value.length) + " 个站点，上下滑动查看 ", 1))
             : _createCommentVNode$1("", true)
         ]))
   ], 2))
@@ -608,7 +628,7 @@ return (_ctx, _cache) => {
 }
 
 };
-const PieChart = /*#__PURE__*/_export_sfc(_sfc_main$1, [['__scopeId',"data-v-1b0bf71c"]]);
+const PieChart = /*#__PURE__*/_export_sfc(_sfc_main$1, [['__scopeId',"data-v-5e03e868"]]);
 
 const {unref:_unref,resolveComponent:_resolveComponent,createVNode:_createVNode,createElementVNode:_createElementVNode,openBlock:_openBlock,createElementBlock:_createElementBlock,createCommentVNode:_createCommentVNode,createTextVNode:_createTextVNode,withCtx:_withCtx,toDisplayString:_toDisplayString,normalizeClass:_normalizeClass,renderList:_renderList,Fragment:_Fragment,createBlock:_createBlock} = await importShared('vue');
 
