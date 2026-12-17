@@ -50,7 +50,7 @@ class DouBanWatchLog(_PluginBase):
     # 插件图标
     plugin_icon = "douban.png"
     # 插件版本
-    plugin_version = "1.1.6"
+    plugin_version = "1.1.7"
     # 插件作者
     plugin_author = "BigRiceFrog"
     # 作者主页
@@ -1055,15 +1055,21 @@ class DouBanWatchLog(_PluginBase):
             if not results:
                 logger.warn(f"豆瓣用户 {user_id} 未返回 RSS 数据")
                 continue
+            logger.info(f"豆瓣用户 {user_id} RSS 拉取成功，共 {len(results)} 条")
+            wish_count = 0
+            new_subs = 0
+            skipped = 0
             for item in results:
                 title_text = str(item.get("title") or "")
                 if title_text[:2] != "想看":
                     continue
                 title = title_text[2:].strip()
+                wish_count += 1
                 link = str(item.get("link") or "")
                 m = re.search(r"/subject/(\d+)", link)
                 douban_id = m.group(1) if m else ""
                 if not douban_id or (douban_id in history and history[douban_id].get("action") != "failed"):
+                    skipped += 1
                     continue
                 pubdate = item.get("pubdate")
                 if pubdate:
@@ -1074,6 +1080,7 @@ class DouBanWatchLog(_PluginBase):
                         if pubdate.tzinfo is None:
                             pubdate = pubdate.replace(tzinfo=timezone.utc)
                         if (datetime.now(timezone.utc) - pubdate).days > self._wishlist_days:
+                            skipped += 1
                             continue
                     except (TypeError, ValueError):
                         pass
@@ -1137,6 +1144,8 @@ class DouBanWatchLog(_PluginBase):
                                     f"{self._field(mediainfo, 'tmdb_id', 'media_id')}{season_label} ({this_action})")
                         succeeded = True
                         action = this_action
+                        if action == "subscribe":
+                            new_subs += 1
                         break
                     except Exception as plan_err:
                         season_label = f" S{season:02d}" if season else ""
@@ -1167,6 +1176,10 @@ class DouBanWatchLog(_PluginBase):
                         except Exception as push_err:
                             logger.warn(f"推送豆瓣想看订阅失败通知失败：{push_err}")
                 self.save_data("wishlist_history", history)
+            logger.info(
+                f"豆瓣用户 {user_id} 本轮想看同步完成：想看 {wish_count} 条，"
+                f"新增订阅 {new_subs} 条，跳过(已处理/超期) {skipped} 条"
+                + ("，本轮无新增订阅" if new_subs == 0 else ""))
 
     def get_form(self) -> Tuple[List[dict], Dict[str, Any]]:
         """Vue 模式下配置页由 dist 暴露的 Config 组件渲染，这里只返回默认配置模型。"""
