@@ -48,7 +48,7 @@ class DouBanWatchLog(_PluginBase):
     # 插件图标
     plugin_icon = "douban.png"
     # 插件版本
-    plugin_version = "1.1.8"
+    plugin_version = "1.1.9"
     # 插件作者
     plugin_author = "BigRiceFrog"
     # 作者主页
@@ -564,17 +564,24 @@ class DouBanWatchLog(_PluginBase):
 
     @staticmethod
     def _season_number_from_title(title: str) -> Optional[int]:
-        """读取明确的续季标记。"""
+        """读取明确的续季标记（支持第X季、第X个/部、SX、末尾数字、罗马数字）。"""
         text = (title or "").strip()
-        match = (re.match(r"^第([0-9一二三四五六七八九十]+)(?:个|季)", text)
-                 or re.search(r"第([0-9一二三四五六七八九十]+)季$", text)
+        roman_map = {"Ⅱ": 2, "Ⅲ": 3, "Ⅳ": 4, "Ⅴ": 5, "II": 2, "III": 3, "IV": 4, "V": 5}
+        roman_match = re.search(r"(?:\s|^|[^A-Za-z])(Ⅱ|Ⅲ|Ⅳ|Ⅴ|II|III|IV|V)$", text)
+        if roman_match:
+            token = roman_match.group(1)
+            if token in roman_map and len(text) > len(token):
+                return roman_map[token]
+        match = (re.match(r"^第([0-9一二三四五六七八九十]+)(?:个|季|部)", text)
+                 or re.search(r"第([0-9一二三四五六七八九十]+)(?:季|部)$", text)
                  or re.search(r"(?:S|\s)([0-9]{1,2})$", text, re.I)
                  or re.search(r"[^0-9]([0-9]{1,2})$", text))
         if not match:
             return None
         number = match.group(1)
         if number.isdigit():
-            return int(number)
+            val = int(number)
+            return val if 1 <= val <= 30 else None
         nums = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
         if number == "十":
             return 10
@@ -598,16 +605,27 @@ class DouBanWatchLog(_PluginBase):
 
     @staticmethod
     def _parent_name_candidates(title: str, direct_title: str = "") -> List[str]:
+        """从续季标题提取可能的母剧名称候选。"""
         title = (title or "").strip()
         candidates: List[str] = []
         if direct_title and direct_title != title and title.startswith(direct_title):
             candidates.append(direct_title.strip())
         if "之" in title:
             candidates.append(title.split("之", 1)[0].strip())
-        stripped = re.sub(r"^第[0-9一二三四五六七八九十]+(?:个|季)\s*", "", title).strip()
+        # 序数前缀：第二个信号 -> 信号，第二季Signal -> Signal，第二部庆余年 -> 庆余年
+        stripped = re.sub(r"^第[0-9一二三四五六七八九十]+(?:个|季|部)?的?\s*", "", title).strip()
         if stripped and stripped != title:
             candidates.append(stripped)
-        stripped = re.sub(r"(?:第[0-9一二三四五六七八九十]+季|[Ss]\s*[0-9]{1,2})$", "", title).strip()
+        # 显式季号后缀：庆余年 第二季 / 庆余年 S2 -> 庆余年
+        stripped = re.sub(r"\s*(?:第[0-9一二三四五六七八九十]+(?:季|部)|[Ss]\s*[0-9]{1,2})$", "", title).strip()
+        if stripped and stripped != title:
+            candidates.append(stripped)
+        # 末尾裸数字：生命奇观2 / 庆余年 2 -> 生命奇观 / 庆余年
+        stripped = re.sub(r"\s*[0-9]{1,2}$", "", title).strip()
+        if stripped and stripped != title:
+            candidates.append(stripped)
+        # 末尾罗马数字：某某Ⅱ / 某某 II -> 某某
+        stripped = re.sub(r"\s*(?:Ⅱ|Ⅲ|Ⅳ|Ⅴ|II|III|IV|V)$", "", title).strip()
         if stripped and stripped != title:
             candidates.append(stripped)
         seen, result = set(), []
@@ -645,6 +663,28 @@ class DouBanWatchLog(_PluginBase):
                         names[int(number)] = self._normalize_media_name(name)
         return names
 
+    def _season_years_map(self, media, season_numbers=None) -> Dict[int, str]:
+        """读取 TMDB 各季首播年份；若存在季号缺年份则补拉一次 tmdb_info。"""
+        years = {int(k): str(v)[:4] for k, v in (getattr(media, "season_years", {}) or {}).items()
+                 if str(k).isdigit() and v}
+        for info in getattr(media, "season_info", None) or []:
+            number = self._field(info, "season_number")
+            air_date = self._field(info, "air_date")
+            if number is not None and air_date:
+                years[int(number)] = str(air_date)[:4]
+        missing = (any(n not in years for n in season_numbers) if season_numbers else not years)
+        if missing:
+            mid = self._field(media, "media_id", "tmdb_id")
+            if mid:
+                try:
+                    raw = self._media_chain.tmdb_info(tmdbid=int(mid), mtype=MediaType.TV) or {}
+                    for info in raw.get("seasons") or []:
+                        if info.get("season_number") is not None and info.get("air_date"):
+                            years[int(info["season_number"])] = str(info["air_date"])[:4]
+                except Exception as err:
+                    logger.debug(f"读取 TMDB {mid} 季年份失败：{err}")
+        return years
+
     def _match_season_by_chapter(self, media, keyword: str, preferred=None) -> Optional[int]:
         keyword = self._normalize_media_name(keyword)
         if not keyword:
@@ -671,22 +711,14 @@ class DouBanWatchLog(_PluginBase):
             return None
         if preferred is not None and int(preferred) in seasons:
             return int(preferred)
-        years = {int(k): str(v)[:4] for k, v in (getattr(media, "season_years", {}) or {}).items()
-                 if str(k).isdigit()}
-        if not years and expected_year:
-            mid = self._field(media, "media_id", "tmdb_id")
-            if mid:
-                try:
-                    raw = self._media_chain.tmdb_info(tmdbid=int(mid), mtype=MediaType.TV) or {}
-                    for info in raw.get("seasons") or []:
-                        if info.get("season_number") is not None and info.get("air_date"):
-                            years[int(info["season_number"])] = str(info["air_date"])[:4]
-                except Exception:
-                    pass
+        if not expected_year:
+            return None
+        years = self._season_years_map(media, seasons.keys())
         matches = [n for n in seasons if years.get(n) == expected_year]
         return matches[0] if len(matches) == 1 else None
 
-    def _wishlist_candidates(self, title: str, direct_media, mtype, expected_year: str):
+    def _wishlist_candidates(self, title: str, direct_media, mtype, expected_year: str,
+                             explicit: Optional[int] = None, notes: Optional[List[str]] = None):
         candidates, seen = [], set()
 
         def add(media, kind, parent_name):
@@ -700,7 +732,8 @@ class DouBanWatchLog(_PluginBase):
         if direct_media:
             add(direct_media, "direct", "")
         direct_title = getattr(direct_media, "title", "") if direct_media else ""
-        for root in self._parent_name_candidates(title, direct_title):
+        parent_names = self._parent_name_candidates(title, direct_title)
+        for root in parent_names:
             parent_meta = MetaInfo(root)
             parent_meta.type = mtype
             try:
@@ -709,22 +742,58 @@ class DouBanWatchLog(_PluginBase):
                 logger.debug(f"母剧搜索失败 {root}：{err}")
                 continue
             compact = self._normalize_media_name(root)
-            parent_ids = []
+            exact_ids: List[str] = []
+            partial_ids: List[str] = []
             for candidate in results or []:
                 if self._field(candidate, "type") != MediaType.TV:
                     continue
                 names = [self._field(candidate, field) for field in
                          ("title", "original_title", "original_name", "en_title")]
                 names.extend(self._field(candidate, "names") or [])
-                if any(compact == self._normalize_media_name(name)
-                       or compact in self._normalize_media_name(name) for name in names if name):
-                    cid = self._field(candidate, "media_id", "tmdb_id", "id")
-                    if cid:
-                        parent_ids.append(str(cid))
-            if len(set(parent_ids)) != 1:
+                normalized = [self._normalize_media_name(name) for name in names if name]
+                cid = self._field(candidate, "media_id", "tmdb_id", "id")
+                if not cid:
+                    continue
+                cid = str(cid)
+                if any(compact == norm for norm in normalized):
+                    exact_ids.append(cid)
+                elif any(compact in norm for norm in normalized):
+                    partial_ids.append(cid)
+
+            # 优先精确匹配；精确匹配为空时才退回子串匹配
+            matched_ids = list(dict.fromkeys(exact_ids or partial_ids))
+            if not matched_ids:
+                continue
+            if len(matched_ids) > 1:
+                # 多个同名候选时，用目标季与首播年份二次消歧
+                disambiguated = []
+                for cid in matched_ids:
+                    try:
+                        cand_media = self._recognize_media(parent_meta, cid)
+                    except Exception:
+                        continue
+                    if not cand_media:
+                        continue
+                    cand_seasons = {int(k) for k in (getattr(cand_media, "seasons", {}) or {}).keys()
+                                    if str(k).isdigit() and int(k) > 0}
+                    if explicit is not None and explicit not in cand_seasons:
+                        continue
+                    if expected_year:
+                        cand_years = self._season_years_map(cand_media, cand_seasons)
+                        if explicit is not None and cand_years.get(explicit) == expected_year:
+                            disambiguated.append((cid, cand_media))
+                        elif explicit is None and expected_year in cand_years.values():
+                            disambiguated.append((cid, cand_media))
+                    elif explicit is not None:
+                        disambiguated.append((cid, cand_media))
+                if len(disambiguated) == 1:
+                    add(disambiguated[0][1], "parent", root)
+                    continue
+                if notes is not None:
+                    notes.append(f"母剧「{root}」命中多个 TMDB 条目且无法消歧：{matched_ids}")
                 continue
             try:
-                parent = self._recognize_media(parent_meta, parent_ids[0])
+                parent = self._recognize_media(parent_meta, matched_ids[0])
             except Exception as err:
                 logger.debug(f"母剧识别失败 {root}：{err}")
                 continue
@@ -748,9 +817,9 @@ class DouBanWatchLog(_PluginBase):
         生成一个想看条目的全部可尝试订阅方案 [(meta, media, season), ...]。
 
         严格锁定单个 TMDB 媒体：先用置信度选出唯一目标媒体（篇章名匹配 > 标题显式季号
-        > TMDB 映射季号 > 首播年份兜底；同级优先母剧、排除空壳），只在该媒体内部的不同
-        季号之间降级，绝不跨到独立条目等另一个 TMDB 条目。电影只有一个方案（季号 None）。
-        当无法确认任何季号时返回空列表，由调用方记为失败并推送。
+        > TMDB 映射季号 > 首播年份匹配 > 单季直连兜底；同级优先母剧、排除空壳），
+        只在该媒体内部的不同季号之间降级，绝不跨到独立条目等另一个 TMDB 条目。
+        电影只有一个方案（季号 None）。
         """
         info = self._media_chain.douban_info(doubanid=douban_id)
         if not info or info.get("type") not in ("movie", "tv"):
@@ -800,21 +869,33 @@ class DouBanWatchLog(_PluginBase):
                 add(direct_media, None)
             return plans
 
-        candidates = self._wishlist_candidates(title, direct_media, MediaType.TV, year)
         explicit = self._season_number_from_title(title)
+        notes: List[str] = []
+        candidates = self._wishlist_candidates(title, direct_media, MediaType.TV, year, explicit=explicit, notes=notes)
         has_solid = any(not self._is_shell(candidate[0]) for candidate in candidates)
+        parent_names = self._parent_name_candidates(title, getattr(direct_media, "title", "") if direct_media else "")
+
+        if not candidates:
+            tried = f"（已尝试母剧：{', '.join(parent_names)}）" if parent_names else ""
+            detail = "；".join(notes) or f"未识别到 TMDB 对应条目{tried}"
+            raise ValueError(detail)
 
         # 为每个候选媒体打分，选出唯一锁定的目标媒体：
-        # 篇章名匹配(4) > 显式季号(3) > TMDB 映射(2) > 年份兜底(1)；同级优先母剧(parent)、排除空壳。
+        # 篇章名匹配(4) > 显式季号(3) > TMDB 映射(2) > 年份匹配(1) > 单季直连兜底(0)；
+        # 同分优先母剧(kind_rank: 母剧=1, 直连=0)、排除空壳。
         best_media = None
-        best_rank = (-1, 2)  # (score, kind_rank)：kind_rank 0=母剧 1=直连
+        best_rank = (-1, -1)
         best_seasons = []
+        reasons: List[str] = []
         for media, kind, parent_name in candidates:
             if has_solid and self._is_shell(media):
                 continue
+            mid = self._field(media, "media_id", "tmdb_id")
+            mtitle = getattr(media, "title", "") or title
             seasons = {int(k) for k in (getattr(media, "seasons", {}) or {}).keys()
                        if str(k).isdigit() and int(k) > 0}
             if not seasons:
+                reasons.append(f"已匹配《{mtitle}》(TMDB {mid})，但 TMDB 暂无可订阅的季集信息")
                 continue
             parent_hint = parent_name or (getattr(media, "title", "") if kind == "direct" else "")
             keyword = self._chapter_keyword(title, parent_hint)
@@ -829,10 +910,20 @@ class DouBanWatchLog(_PluginBase):
                 hits.append((2, int(preferred)))
             if year_season is not None and int(year_season) in seasons:
                 hits.append((1, int(year_season)))
+            # 单季剧集兜底：无续季标记且非空壳的直连条目只有 1 季时，允许直接选该季
+            if (not hits and kind == "direct" and not self._is_shell(media)
+                    and explicit is None and not keyword and len(seasons) == 1):
+                sole_season = next(iter(seasons))
+                hits.append((0, sole_season))
             if not hits:
+                if explicit is not None and explicit >= 2 and explicit not in seasons:
+                    reasons.append(f"已匹配《{mtitle}》(TMDB {mid})，但 TMDB 尚未收录第 {explicit} 季")
+                else:
+                    years_map = self._season_years_map(media, seasons)
+                    reasons.append(f"已匹配《{mtitle}》(TMDB {mid})，豆瓣年份 {year or '未知'} 未唯一匹配季（TMDB 季年份：{years_map}）")
                 continue
             score = max(item[0] for item in hits)
-            kind_rank = 0 if kind != "direct" else 1
+            kind_rank = 1 if kind != "direct" else 0
             rank = (score, kind_rank)
             if rank > best_rank:
                 best_media = media
@@ -840,6 +931,9 @@ class DouBanWatchLog(_PluginBase):
                 best_seasons = sorted({int(s) for sc, s in hits if sc == score})
 
         if best_media is None:
+            all_reasons = list(dict.fromkeys(reasons + notes))
+            if all_reasons:
+                raise ValueError("；".join(all_reasons))
             return plans
         # 只在锁定的这一个媒体内部生成方案（不同季号之间降级），不跨到其它 TMDB 条目
         for season in best_seasons:
