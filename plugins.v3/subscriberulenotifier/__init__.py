@@ -809,7 +809,7 @@ class SubscribeRuleNotifier(_PluginBase):
     # 插件图标
     plugin_icon = "QQ_A.png"
     # 插件版本
-    plugin_version = "1.1.3"
+    plugin_version = "1.1.4"
     # 插件作者
     plugin_author = "BigRiceFrog"
     # 作者主页
@@ -1138,6 +1138,19 @@ class SubscribeRuleNotifier(_PluginBase):
                 state = str(getattr(sub, "state", "") or "").strip().upper()
                 if state in ("C", "COMPLETED", "DONE"):
                     continue
+                # 剧集总集数 > 0 且缺失集数 <= 0（含洗版订阅保持 R 状态的情况），视为已下载完成并入库
+                total_ep = getattr(sub, "total_episode", None)
+                lack_ep = getattr(sub, "lack_episode", None)
+                try:
+                    if (
+                        total_ep is not None
+                        and lack_ep is not None
+                        and int(total_ep) > 0
+                        and int(lack_ep) <= 0
+                    ):
+                        continue
+                except (TypeError, ValueError):
+                    pass
                 raw_activity_key = getattr(sub, "activity_key", None)
                 if raw_activity_key:
                     has_activity_key = True
