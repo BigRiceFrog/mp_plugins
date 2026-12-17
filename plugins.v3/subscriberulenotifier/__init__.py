@@ -809,7 +809,7 @@ class SubscribeRuleNotifier(_PluginBase):
     # 插件图标
     plugin_icon = "QQ_A.png"
     # 插件版本
-    plugin_version = "1.1.4"
+    plugin_version = "1.1.5"
     # 插件作者
     plugin_author = "BigRiceFrog"
     # 作者主页
@@ -833,6 +833,8 @@ class SubscribeRuleNotifier(_PluginBase):
     _only_when_none_passed = True
     # 订阅命中并开始下载后，自动删除该订阅的拦截提醒记录
     _auto_clear_on_download = True
+    # 资源全部入库后自动取消订阅（默认关闭）
+    _auto_unsubscribe_on_imported = False
     # 需要提醒的拦截原因：rule=优先级过滤规则，filter=订阅筛选条件，best_version=洗版/升级范围
     _notify_scope: List[str] = ["rule", "filter"]
     # 同一资源的去重天数
@@ -853,6 +855,7 @@ class SubscribeRuleNotifier(_PluginBase):
             self._wecom_webhook = str(config.get("wecom_webhook") or "").strip()
             self._only_when_none_passed = bool(config.get("only_when_none_passed", True))
             self._auto_clear_on_download = bool(config.get("auto_clear_on_download", True))
+            self._auto_unsubscribe_on_imported = bool(config.get("auto_unsubscribe_on_imported", False))
             scope = config.get("notify_scope")
             self._notify_scope = list(scope) if isinstance(scope, list) and scope else ["rule", "filter"]
             self._dedupe_days = self._to_int(config.get("dedupe_days"), 30, 1, 365)
@@ -864,6 +867,7 @@ class SubscribeRuleNotifier(_PluginBase):
                 "wecom_webhook": self._wecom_webhook,
                 "only_when_none_passed": self._only_when_none_passed,
                 "auto_clear_on_download": self._auto_clear_on_download,
+                "auto_unsubscribe_on_imported": self._auto_unsubscribe_on_imported,
                 "notify_scope": self._notify_scope,
                 "dedupe_days": str(self._dedupe_days),
                 "max_items": str(self._max_items),
@@ -1148,6 +1152,15 @@ class SubscribeRuleNotifier(_PluginBase):
                         and int(total_ep) > 0
                         and int(lack_ep) <= 0
                     ):
+                        if self._auto_unsubscribe_on_imported:
+                            sub_id = getattr(sub, "id", None)
+                            sub_name = str(getattr(sub, "name", "") or getattr(sub, "keyword", "") or sub_id)
+                            if sub_id is not None:
+                                try:
+                                    SubscribeOper().delete(sub_id)
+                                    logger.info(f"{self.LOG_TAG}订阅「{sub_name}」(id={sub_id}) 已全部入库，已自动取消订阅")
+                                except Exception as del_err:
+                                    logger.warning(f"{self.LOG_TAG}自动取消订阅「{sub_name}」(id={sub_id}) 失败：{del_err}")
                         continue
                 except (TypeError, ValueError):
                     pass
@@ -1168,11 +1181,11 @@ class SubscribeRuleNotifier(_PluginBase):
             return None
 
     def _reconcile_completed_subscribes(self) -> int:
-        """对账清理已完成下载入库或已从订阅列表移除的拦截记录。"""
-        if not self._auto_clear_on_download:
+        """对账清理已完成下载入库或已从订阅列表移除的拦截记录（可选同时自动取消订阅）。"""
+        if not self._auto_clear_on_download and not self._auto_unsubscribe_on_imported:
             return 0
         active = self._load_active_subscribe_keys()
-        if active is None:
+        if active is None or not self._auto_clear_on_download:
             return 0
         active_keys, active_names, has_activity_key = active
         try:
@@ -2008,6 +2021,16 @@ class SubscribeRuleNotifier(_PluginBase):
                                                             "class": "mt-2",
                                                         },
                                                     },
+                                                    {
+                                                        "component": "VSwitch",
+                                                        "props": {
+                                                            "model": "auto_unsubscribe_on_imported",
+                                                            "label": "资源入库后自动取消订阅",
+                                                            "hint": "默认关闭；开启后剧集全部集数入库（缺失集数=0，含洗版订阅）将在详情页对账时自动删除该订阅",
+                                                            "persistent-hint": True,
+                                                            "class": "mt-2",
+                                                        },
+                                                    },
                                                 ],
                                             },
                                             {
@@ -2138,6 +2161,7 @@ class SubscribeRuleNotifier(_PluginBase):
             "wecom_webhook": "",
             "only_when_none_passed": True,
             "auto_clear_on_download": True,
+            "auto_unsubscribe_on_imported": False,
             "notify_scope": ["rule", "filter"],
             "dedupe_days": "30",
             "max_items": "10",
