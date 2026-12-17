@@ -2,8 +2,8 @@
 订阅规则拦截提醒
 
 订阅自动搜索已经找到匹配资源，但资源被 MoviePilot 的过滤规则或订阅筛选条件拦截、
-没有自动下载时，通过企业微信发送提醒。同一条资源在去重周期内只提醒一次，避免
-定时搜索反复打扰。
+没有自动下载时，通过选定的渠道发送提醒。同一条资源在去重周期内只提醒一次，避免
+定时搜索反复打扰；详情页按订阅合并显示历史拦截记录，新增拦截原地更新详情。
 
 实现说明：MoviePilot 的订阅搜索本身已在「订阅活动」中记录每条被拒绝的资源及其原因
 （优先级过滤规则 / 订阅筛选条件 / 洗版升级范围）。这里只包装订阅活动的收尾方法，
@@ -12,7 +12,9 @@
 
 import base64
 import hashlib
+import html
 import json
+import re
 import threading
 import time
 import urllib.error
@@ -49,8 +51,14 @@ REASON_FILTER_FALLBACK = "不符合筛选条件"
 
 # 去重记录最多保留的条目数
 _MAX_NOTIFIED = 2000
-# 详情页通知记录最多保留的条目数
+# 详情页合并后最多保留的订阅卡片数
 _MAX_HISTORY = 300
+# 单个订阅合并卡片最多保留的拦截资源条目数
+_MAX_MERGED_ITEMS = 50
+# 单个卡片默认展示的资源条数，超出折叠
+_VISIBLE_ITEMS = 5
+# 详情页默认展示的卡片数，超出点击「加载更多」
+_PAGE_SIZE = 20
 # 一次「推送选中」最多重发的条数
 _MAX_REPUSH = 10
 # 重推时请求最多等待的秒数，超时后转后台继续
@@ -71,59 +79,168 @@ _REASON_SHORT = {
     REASON_SCOPE: "洗版",
     REASON_FILTER_FALLBACK: "筛选",
 }
+_SHORT_TO_REASON = {v: k for k, v in _REASON_SHORT.items()}
 
 # 请求企微群机器人与下载封面图时使用的 UA
 _UA = "Mozilla/5.0 (compatible; MoviePilot-SubscribeRuleNotifier/1.0)"
 
-# 详情页多选删除用的样式：颜色统一取 Vuetify 主题变量，自动跟随深浅色模式
+# 解析历史正文里的资源条目：`- 站点｜标题〔短原因〕` 或 `- 标题〔短原因〕`
+_BULLET_RE = re.compile(r"^- (.+?)(?:〔([^〕]+)〕)?\s*$")
+_QUOTE_REASON_RE = re.compile(r"^>\s*拦截原因[:：]\s*(.+?)\s*$")
+_OMITTED_RE = re.compile(r"^另有\s*\d+\s*个资源未列出$")
+
+# 详情页样式：全部使用 Vuetify 主题变量，深浅色模式自动适配
 _PAGE_CSS = (
-    ".srn-bar{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:10px 12px;"
-    "margin:0 0 12px;border-radius:12px;background:rgba(var(--v-theme-on-surface),0.04);"
+    ".srn-stat-card{border:1px solid rgba(var(--v-theme-on-surface),0.09);border-radius:12px;"
+    "background:rgba(var(--v-theme-on-surface),0.03);padding:12px 14px;margin-bottom:12px}"
+    ".srn-stat-grid{display:flex;flex-wrap:wrap;align-items:center;gap:12px 24px}"
+    ".srn-kpi{min-width:64px}"
+    ".srn-kpi-lbl{font-size:12px;color:rgba(var(--v-theme-on-surface),0.58);line-height:1.3}"
+    ".srn-kpi-val{font-size:20px;font-weight:600;line-height:1.3;margin-top:2px;color:rgb(var(--v-theme-on-surface))}"
+    ".srn-kpi-err{color:rgb(var(--v-theme-error))}"
+    ".srn-kpi-ok{color:rgb(var(--v-theme-success))}"
+    ".srn-kpi-time{font-size:14px;font-weight:500}"
+    ".srn-meta-pills{margin-left:auto;display:flex;flex-wrap:wrap;gap:6px;align-items:center}"
+    ".srn-pill{font-size:11px;line-height:1;padding:5px 8px;border-radius:999px;"
+    "background:rgba(var(--v-theme-on-surface),0.07);color:rgba(var(--v-theme-on-surface),0.72);"
+    "white-space:nowrap}"
+    ".srn-pill-ok{background:rgba(var(--v-theme-success),0.14);color:rgb(var(--v-theme-success))}"
+    ".srn-pill-warn{background:rgba(var(--v-theme-warning),0.16);color:rgb(var(--v-theme-warning))}"
+    ".srn-filter-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:10px}"
+    ".srn-seg{display:inline-flex;align-items:center;gap:4px;padding:3px;border-radius:10px;"
+    "background:rgba(var(--v-theme-on-surface),0.05);border:1px solid rgba(var(--v-theme-on-surface),0.08)}"
+    ".srn-flt{height:28px;padding:0 10px;border:0;border-radius:7px;font-size:12px;font-weight:500;"
+    "background:transparent;color:rgba(var(--v-theme-on-surface),0.68);cursor:pointer;font-family:inherit;"
+    "transition:background-color .15s ease,color .15s ease}"
+    ".srn-flt.active{background:rgb(var(--v-theme-primary));color:rgb(var(--v-theme-on-primary))}"
+    ".srn-search{flex:1 1 200px;min-width:160px;max-width:320px;height:34px;padding:0 10px;"
+    "border-radius:9px;border:1px solid rgba(var(--v-theme-on-surface),0.14);"
+    "background:rgba(var(--v-theme-on-surface),0.03);color:rgb(var(--v-theme-on-surface));"
+    "font-size:13px;font-family:inherit;outline:none;transition:border-color .15s ease}"
+    ".srn-search:focus{border-color:rgba(var(--v-theme-primary),0.7)}"
+    ".srn-search::placeholder{color:rgba(var(--v-theme-on-surface),0.42)}"
+    ".srn-bar{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:9px 12px;"
+    "margin:0 0 10px;border-radius:12px;background:rgba(var(--v-theme-on-surface),0.04);"
     "border:1px solid rgba(var(--v-theme-on-surface),0.09)}"
     ".srn-all{display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:13px;"
-    "color:rgba(var(--v-theme-on-surface),0.75);user-select:none}"
+    "color:rgba(var(--v-theme-on-surface),0.78);user-select:none;padding:2px 4px}"
     ".srn-bar .srn-cb{width:18px;height:18px;margin:0;cursor:pointer;accent-color:rgb(var(--v-theme-primary))}"
-    ".srn-count{font-size:12px;color:rgba(var(--v-theme-on-surface),0.6);min-width:46px}"
+    ".srn-count{font-size:12px;color:rgba(var(--v-theme-on-surface),0.6);min-width:52px}"
     ".srn-gap{flex:1 1 auto}"
-    ".srn-btn{height:32px;padding:0 14px;border:0;border-radius:8px;font-size:13px;font-weight:600;"
+    ".srn-btn{height:31px;padding:0 13px;border:0;border-radius:8px;font-size:12px;font-weight:600;"
     "cursor:pointer;display:inline-flex;align-items:center;justify-content:center;line-height:1;"
-    "font-family:inherit;transition:opacity .15s ease}"
+    "font-family:inherit;transition:opacity .15s ease,background-color .15s ease;white-space:nowrap}"
     ".srn-btn:disabled{cursor:not-allowed}"
-    ".srn-danger{background:rgba(var(--v-theme-error),0.16);color:rgb(var(--v-theme-error))}"
-    ".srn-ghost{background:transparent;color:rgba(var(--v-theme-on-surface),0.65);"
-    "border:1px solid rgba(var(--v-theme-on-surface),0.18)}"
-    ".srn-tip{font-size:12px;color:rgba(var(--v-theme-on-surface),0.55);margin:-4px 2px 12px;line-height:1.5}"
-    ".srn-check{display:inline-flex;align-items:center;justify-content:center;padding-top:2px}"
-    ".srn-check input{width:20px;height:20px;margin:0;cursor:pointer;accent-color:rgb(var(--v-theme-primary))}"
-    ".srn-row{transition:background-color .15s ease,border-color .15s ease}"
-    ".srn-row.srn-on{background:rgba(var(--v-theme-primary),0.06)!important;"
-    "border-color:rgba(var(--v-theme-primary),0.55)!important}"
-    ".srn-primary{background:rgba(var(--v-theme-primary),0.16);color:rgb(var(--v-theme-primary))}"
-    ".srn-tip-bad{color:rgb(var(--v-theme-error))!important}"
-    ".srn-empty{text-align:center;padding:28px 0;font-size:14px;color:rgba(var(--v-theme-on-surface),0.55)}"
+    ".srn-btn-push{min-width:78px;background:rgba(var(--v-theme-primary),0.15);color:rgb(var(--v-theme-primary))}"
+    ".srn-btn-del{min-width:108px;background:rgba(var(--v-theme-error),0.15);color:rgb(var(--v-theme-error))}"
+    ".srn-btn-ghost{background:transparent;color:rgba(var(--v-theme-on-surface),0.68);"
+    "border:1px solid rgba(var(--v-theme-on-surface),0.16)}"
+    ".srn-btn-help{height:31px;padding:0 10px;border-radius:8px;border:1px solid rgba(var(--v-theme-on-surface),0.12);"
+    "background:transparent;color:rgba(var(--v-theme-on-surface),0.62);font-size:12px;cursor:pointer;font-family:inherit}"
+    ".srn-help{display:none;font-size:12px;line-height:1.6;color:rgba(var(--v-theme-on-surface),0.68);"
+    "padding:9px 12px;margin:0 0 10px;border-radius:10px;background:rgba(var(--v-theme-on-surface),0.04);"
+    "border:1px solid rgba(var(--v-theme-on-surface),0.08)}"
+    ".srn-help.open{display:block}"
+    ".srn-toast{display:none;align-items:center;gap:8px;font-size:12px;line-height:1.5;padding:8px 12px;"
+    "margin:0 0 10px;border-radius:10px;background:rgba(var(--v-theme-success),0.12);"
+    "color:rgb(var(--v-theme-success));border:1px solid rgba(var(--v-theme-success),0.26)}"
+    ".srn-toast.show{display:flex}"
+    ".srn-toast.bad{background:rgba(var(--v-theme-error),0.12);color:rgb(var(--v-theme-error));"
+    "border-color:rgba(var(--v-theme-error),0.28)}"
+    ".srn-toast-close{margin-left:auto;border:0;background:transparent;color:inherit;cursor:pointer;"
+    "font-size:15px;line-height:1;padding:0 4px;opacity:0.7}"
+    ".srn-row{margin-bottom:12px;border-radius:12px;padding:12px;"
+    "border:1px solid rgba(var(--v-theme-on-surface),0.10);"
+    "background:rgb(var(--v-theme-surface));transition:background-color .15s ease,border-color .15s ease}"
+    ".srn-row:hover{border-color:rgba(var(--v-theme-on-surface),0.20)}"
+    ".srn-row.srn-on{background:rgba(var(--v-theme-primary),0.06);"
+    "border-color:rgba(var(--v-theme-primary),0.55)}"
+    ".srn-card-layout{display:flex;align-items:flex-start;gap:12px}"
+    ".srn-check{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;"
+    "margin:-2px 0 0 -4px;cursor:pointer;flex:0 0 auto;border-radius:6px}"
+    ".srn-check:hover{background:rgba(var(--v-theme-on-surface),0.06)}"
+    ".srn-check input{width:18px;height:18px;margin:0;cursor:pointer;accent-color:rgb(var(--v-theme-primary))}"
+    ".srn-poster-wrap{flex:0 0 auto;width:56px;height:84px;border-radius:8px;overflow:hidden;"
+    "background:rgba(var(--v-theme-on-surface),0.06)}"
+    ".srn-poster-img{width:100%;height:100%;object-fit:cover;display:block}"
+    ".srn-poster-empty{width:100%;height:100%;display:flex;align-items:center;justify-content:center;"
+    "font-size:11px;color:rgba(var(--v-theme-on-surface),0.45)}"
+    ".srn-body{flex:1 1 auto;min-width:0}"
+    ".srn-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px}"
+    ".srn-title{font-size:14px;font-weight:600;color:rgb(var(--v-theme-on-surface));overflow-wrap:anywhere}"
+    ".srn-badge{font-size:11px;line-height:1;padding:3px 7px;border-radius:999px;font-weight:600;white-space:nowrap}"
+    ".srn-badge-ok{background:rgba(var(--v-theme-success),0.16);color:rgb(var(--v-theme-success))}"
+    ".srn-badge-err{background:rgba(var(--v-theme-error),0.16);color:rgb(var(--v-theme-error))}"
+    ".srn-badge-info{background:rgba(var(--v-theme-primary),0.14);color:rgb(var(--v-theme-primary));font-weight:500}"
+    ".srn-badge-new{background:rgba(var(--v-theme-warning),0.18);color:rgb(var(--v-theme-warning));font-weight:600}"
+    ".srn-meta{font-size:12px;color:rgba(var(--v-theme-on-surface),0.56);white-space:nowrap}"
+    ".srn-actions{margin-left:auto;display:inline-flex;align-items:center;gap:4px}"
+    ".srn-act{height:26px;padding:0 8px;border-radius:6px;border:1px solid rgba(var(--v-theme-on-surface),0.14);"
+    "background:transparent;color:rgba(var(--v-theme-on-surface),0.68);font-size:11px;cursor:pointer;"
+    "font-family:inherit;white-space:nowrap;transition:background-color .15s ease,color .15s ease}"
+    ".srn-act:hover{background:rgba(var(--v-theme-on-surface),0.07);color:rgb(var(--v-theme-on-surface))}"
+    ".srn-act-del:hover{background:rgba(var(--v-theme-error),0.12);color:rgb(var(--v-theme-error));"
+    "border-color:rgba(var(--v-theme-error),0.32)}"
+    ".srn-err-box{margin-top:8px;padding:6px 10px;border-radius:8px;font-size:12px;line-height:1.45;"
+    "background:rgba(var(--v-theme-error),0.10);color:rgb(var(--v-theme-error));"
+    "border:1px solid rgba(var(--v-theme-error),0.24);overflow-wrap:anywhere}"
+    ".srn-items{margin-top:8px;display:flex;flex-direction:column;gap:5px}"
+    ".srn-item{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 7px;padding:5px 8px;"
+    "border-radius:7px;background:rgba(var(--v-theme-on-surface),0.035);font-size:12.5px;line-height:1.45}"
+    ".srn-item-extra{display:none}"
+    ".srn-row.srn-expanded .srn-item-extra{display:flex}"
+    ".srn-site{font-size:11px;font-weight:600;padding:1px 6px;border-radius:4px;white-space:nowrap;"
+    "background:rgba(var(--v-theme-primary),0.11);color:rgb(var(--v-theme-primary))}"
+    ".srn-item-title{flex:1 1 180px;min-width:0;color:rgba(var(--v-theme-on-surface),0.88);overflow-wrap:anywhere}"
+    ".srn-reason{font-size:11px;padding:1px 6px;border-radius:4px;white-space:nowrap;"
+    "background:rgba(var(--v-theme-on-surface),0.08);color:rgba(var(--v-theme-on-surface),0.66)}"
+    ".srn-item-time{font-size:11px;color:rgba(var(--v-theme-on-surface),0.45);white-space:nowrap}"
+    ".srn-more-items{margin-top:6px;padding:0;border:0;background:transparent;cursor:pointer;"
+    "font-size:12px;color:rgb(var(--v-theme-primary));font-family:inherit}"
+    ".srn-foot{margin-top:8px;font-size:11.5px;color:rgba(var(--v-theme-on-surface),0.50);line-height:1.45}"
+    ".srn-load-more{display:none;width:100%;height:38px;margin-top:4px;border-radius:10px;"
+    "border:1px solid rgba(var(--v-theme-on-surface),0.14);background:rgba(var(--v-theme-on-surface),0.03);"
+    "color:rgba(var(--v-theme-on-surface),0.78);font-size:13px;font-weight:500;cursor:pointer;font-family:inherit}"
+    ".srn-load-more.show{display:block}"
+    ".srn-empty{text-align:center;padding:36px 16px;border-radius:12px;"
+    "border:1px dashed rgba(var(--v-theme-on-surface),0.16);color:rgba(var(--v-theme-on-surface),0.58)}"
+    ".srn-empty-title{font-size:14px;font-weight:600;margin-top:8px;color:rgba(var(--v-theme-on-surface),0.78)}"
+    ".srn-empty-sub{font-size:12px;margin-top:4px;line-height:1.5}"
+    "@media (max-width:600px){"
+    ".srn-meta-pills{margin-left:0;width:100%}"
+    ".srn-card-layout{gap:9px}"
+    ".srn-poster-wrap{width:44px;height:66px}"
+    ".srn-actions{margin-left:0}"
+    ".srn-item{font-size:12px;padding:5px 7px}"
+    "}"
 )
 
-# 详情页多选删除的前端逻辑：插件页只能下发组件树，交互通过内联事件调用这里的全局对象
+# 详情页前端交互脚本：支持可重入 init()，修复 SPA 路由切回后的状态残留
 _PAGE_JS = (
     "(function () {"
-    "var sel = {};"
+    "var state = { sel: {}, status: 'all', kw: '', limit: " + str(_PAGE_SIZE) + ", timer: null };"
     "function q(id) { return document.getElementById(id); }"
-    "function ids() { var out = [], k; for (k in sel) { if (sel[k]) { out.push(k); } } return out; }"
-    "function boxes() { return document.querySelectorAll('input.srn-cb[data-id]'); }"
     "function rows() { return document.querySelectorAll('.srn-row[data-id]'); }"
+    "function ids() { var out = [], k; for (k in state.sel) { if (state.sel[k]) { out.push(k); } } return out; }"
     "function label(btn, text) {"
     "var t = btn ? btn.querySelector('.srn-txt') : null;"
     "if (t) { t.textContent = text; }"
     "}"
-    "function hint(text, bad) {"
-    "var tip = q('srn-tip');"
-    "if (!tip) { return; }"
-    "tip.textContent = text;"
-    "tip.className = bad ? 'srn-tip srn-tip-bad' : 'srn-tip';"
+    "function toast(text, bad) {"
+    "var box = q('srn-toast'), msg = q('srn-toast-msg');"
+    "if (!box || !msg) { return; }"
+    "msg.textContent = text;"
+    "box.className = bad ? 'srn-toast show bad' : 'srn-toast show';"
+    "if (state.timer) { clearTimeout(state.timer); }"
+    "if (!bad) { state.timer = setTimeout(function () { box.className = 'srn-toast'; }, 5000); }"
     "}"
-    "function markRow(el, on) {"
-    "var row = el && el.closest ? el.closest('.srn-row') : null;"
-    "if (row) { row.classList.toggle('srn-on', !!on); }"
+    "function hideToast() {"
+    "var box = q('srn-toast');"
+    "if (box) { box.className = 'srn-toast'; }"
+    "}"
+    "function toggleHelp() {"
+    "var h = q('srn-help');"
+    "if (h) { h.classList.toggle('open'); }"
     "}"
     "function pad(n) { return (n < 10 ? '0' : '') + n; }"
     "function fmt(ts) {"
@@ -131,175 +248,231 @@ _PAGE_JS = (
     "return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate())"
     "+ ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());"
     "}"
+    "function visibleRows() {"
+    "var list = rows(), out = [], i, st, hay;"
+    "for (i = 0; i < list.length; i++) {"
+    "st = list[i].getAttribute('data-status') || '';"
+    "hay = (list[i].getAttribute('data-search') || '').toLowerCase();"
+    "if (state.status !== 'all' && st !== state.status) { continue; }"
+    "if (state.kw && hay.indexOf(state.kw) === -1) { continue; }"
+    "out.push(list[i]);"
+    "}"
+    "return out;"
+    "}"
+    "function applyView() {"
+    "var list = rows(), match = visibleRows(), i, card, set = {}, shown = 0;"
+    "for (i = 0; i < match.length; i++) { set[match[i].getAttribute('data-id')] = 1; }"
+    "for (i = 0; i < list.length; i++) {"
+    "card = list[i];"
+    "if (set[card.getAttribute('data-id')] && shown < state.limit) {"
+    "card.style.display = ''; shown++;"
+    "} else {"
+    "card.style.display = 'none';"
+    "}"
+    "}"
+    "var more = q('srn-load-more');"
+    "if (more) {"
+    "var rest = match.length - shown;"
+    "more.className = rest > 0 ? 'srn-load-more show' : 'srn-load-more';"
+    "if (rest > 0) { more.textContent = '加载更多（剩余 ' + rest + ' 个订阅）'; }"
+    "}"
+    "var emp = q('srn-empty'), empT = q('srn-empty-title'), empS = q('srn-empty-sub');"
+    "if (emp) {"
+    "if (list.length === 0) {"
+    "emp.style.display = 'block';"
+    "if (empT) { empT.textContent = emp.getAttribute('data-orig-title') || '暂无拦截记录'; }"
+    "if (empS) { empS.textContent = emp.getAttribute('data-orig-sub') || ''; }"
+    "} else if (match.length === 0) {"
+    "emp.style.display = 'block';"
+    "if (empT) { empT.textContent = '没有符合筛选条件的记录'; }"
+    "if (empS) { empS.textContent = '试试切换状态标签或清空搜索关键词。'; }"
+    "} else {"
+    "emp.style.display = 'none';"
+    "}"
+    "}"
+    "sync();"
+    "}"
     "function restat() {"
-    "var list = rows(), total = list.length, ok = 0, latest = 0, i, ts, e;"
+    "var list = rows(), total = list.length, ok = 0, fail = 0, items = 0, latest = 0, i, ts, e;"
     "for (i = 0; i < total; i++) {"
-    "if (list[i].getAttribute('data-status') === 'success') { ok++; }"
+    "if (list[i].getAttribute('data-status') === 'success') { ok++; } else { fail++; }"
+    "items += parseInt(list[i].getAttribute('data-count'), 10) || 0;"
     "ts = parseFloat(list[i].getAttribute('data-time')) || 0;"
     "if (ts > latest) { latest = ts; }"
     "}"
     "e = q('srn-stat-total'); if (e) { e.textContent = String(total); }"
-    "e = q('srn-stat-success'); if (e) { e.textContent = String(ok); }"
-    "e = q('srn-stat-latest'); if (e) { e.textContent = total ? fmt(latest) : '暂无记录'; }"
-    "e = q('srn-empty'); if (e) { e.style.display = total ? 'none' : 'block'; }"
-    "var bar = document.querySelector('.srn-bar');"
-    "if (bar) { bar.style.display = total ? '' : 'none'; }"
-    "var tip = q('srn-tip');"
-    "if (tip) { tip.style.display = total ? '' : 'none'; }"
+    "e = q('srn-stat-items'); if (e) { e.textContent = String(items); }"
+    "e = q('srn-stat-fail'); if (e) { e.textContent = String(fail); e.className = fail ? 'srn-kpi-val srn-kpi-err' : 'srn-kpi-val'; }"
+    "e = q('srn-stat-latest'); if (e) { e.textContent = total ? fmt(latest) : '暂无'; }"
+    "e = q('srn-flt-all'); if (e) { e.textContent = '全部 (' + total + ')'; }"
+    "e = q('srn-flt-ok'); if (e) { e.textContent = '成功 (' + ok + ')'; }"
+    "e = q('srn-flt-fail'); if (e) { e.textContent = '失败 (' + fail + ')'; }"
+    "var bar = q('srn-bar'); if (bar) { bar.style.display = total ? '' : 'none'; }"
+    "var fbar = q('srn-filter-bar'); if (fbar) { fbar.style.display = total ? '' : 'none'; }"
     "}"
     "function sync() {"
     "var n = ids().length;"
     "var cnt = q('srn-count');"
-    "if (cnt) { cnt.textContent = n ? '已选 ' + n + ' 条' : '未选择'; }"
+    "if (cnt) { cnt.textContent = n ? '已选 ' + n + ' 项' : '未选择'; }"
     "var btn = q('srn-delete');"
     "if (btn) {"
-    "btn.disabled = n === 0;"
-    "btn.style.opacity = n ? '1' : '0.45';"
-    "if (btn.getAttribute('data-armed') !== '1') {"
-    "label(btn, n ? '删除选中 (' + n + ')' : '删除选中');"
-    "}"
+    "btn.disabled = n === 0; btn.style.opacity = n ? '1' : '0.45';"
+    "if (btn.getAttribute('data-armed') !== '1') { label(btn, n ? '删除选中 (' + n + ')' : '删除选中'); }"
     "}"
     "var push = q('srn-push');"
-    "if (push && push.getAttribute('data-busy') !== '1') {"
-    "push.disabled = n === 0;"
-    "push.style.opacity = n ? '1' : '0.45';"
-    "}"
+    "if (push && push.getAttribute('data-busy') !== '1') { push.disabled = n === 0; push.style.opacity = n ? '1' : '0.45'; }"
     "var all = q('srn-all');"
     "if (all) {"
-    "var list = boxes(), total = list.length, picked = 0, i;"
-    "for (i = 0; i < total; i++) { if (list[i].checked) { picked++; } }"
-    "all.checked = total > 0 && picked === total;"
-    "all.disabled = total === 0;"
+    "var vis = visibleRows(), picked = 0, i, id;"
+    "for (i = 0; i < vis.length; i++) { id = vis[i].getAttribute('data-id'); if (state.sel[id]) { picked++; } }"
+    "all.checked = vis.length > 0 && picked === vis.length;"
+    "all.disabled = vis.length === 0;"
     "}"
     "}"
     "function toggle(el, id) {"
-    "if (el.checked) { sel[id] = 1; } else { delete sel[id]; }"
-    "markRow(el, el.checked); sync();"
+    "if (el.checked) { state.sel[id] = 1; } else { delete state.sel[id]; }"
+    "var row = el.closest ? el.closest('.srn-row') : null;"
+    "if (row) { row.classList.toggle('srn-on', !!el.checked); }"
+    "sync();"
     "}"
     "function all(el) {"
-    "sel = {};"
-    "var list = boxes(), i, box;"
-    "for (i = 0; i < list.length; i++) {"
-    "box = list[i];"
-    "box.checked = el.checked;"
-    "if (el.checked) { sel[box.getAttribute('data-id')] = 1; }"
-    "markRow(box, el.checked);"
+    "var vis = visibleRows(), i, id, cb;"
+    "for (i = 0; i < vis.length; i++) {"
+    "id = vis[i].getAttribute('data-id');"
+    "cb = vis[i].querySelector('input.srn-cb');"
+    "if (cb) { cb.checked = el.checked; }"
+    "vis[i].classList.toggle('srn-on', !!el.checked);"
+    "if (el.checked) { state.sel[id] = 1; } else { delete state.sel[id]; }"
     "}"
     "sync();"
+    "}"
+    "function setFilter(st, btn) {"
+    "state.status = st; state.limit = " + str(_PAGE_SIZE) + ";"
+    "var bs = document.querySelectorAll('.srn-flt'), i;"
+    "for (i = 0; i < bs.length; i++) { bs[i].classList.remove('active'); }"
+    "if (btn) { btn.classList.add('active'); }"
+    "applyView();"
+    "}"
+    "function onSearch(el) {"
+    "state.kw = (el.value || '').trim().toLowerCase();"
+    "state.limit = " + str(_PAGE_SIZE) + ";"
+    "applyView();"
+    "}"
+    "function loadMore() { state.limit += " + str(_PAGE_SIZE) + "; applyView(); }"
+    "function toggleItems(btn) {"
+    "var row = btn && btn.closest ? btn.closest('.srn-row') : null;"
+    "if (!row) { return; }"
+    "var on = row.classList.toggle('srn-expanded');"
+    "btn.textContent = on ? '收起资源列表' : (btn.getAttribute('data-more-label') || '展开全部');"
     "}"
     "function post(path, body, done) {"
     "var api = window.MoviePilotAPI;"
     "if (!api || typeof api.post !== 'function') {"
-    "done(false, { message: '接口未就绪，请刷新页面后重试' });"
-    "return;"
+    "done(false, { message: '接口未就绪，请刷新页面后重试' }); return;"
     "}"
     "api.post('plugin/SubscribeRuleNotifier/' + path, body).then(function (r) {"
     "if (r && r.success === false) { done(false, r); return; }"
     "done(true, r || {});"
     "}).catch(function (e) {"
-    "console.error(e);"
-    "done(false, { message: '请求失败，请稍后重试' });"
+    "console.error(e); done(false, { message: '请求失败，请稍后重试' });"
     "});"
     "}"
     "function drop(list) {"
-    "var cards = rows(), i, k, card;"
+    "var cards = rows(), i, k, id;"
     "for (i = 0; i < cards.length; i++) {"
-    "card = cards[i];"
+    "id = cards[i].getAttribute('data-id');"
     "for (k = 0; k < list.length; k++) {"
-    "if (card.getAttribute('data-id') === list[k]) {"
-    "if (card.parentNode) { card.parentNode.removeChild(card); }"
-    "break;"
+    "if (id === list[k]) {"
+    "if (cards[i].parentNode) { cards[i].parentNode.removeChild(cards[i]); }"
+    "delete state.sel[id]; break;"
     "}"
     "}"
     "}"
-    "sel = {};"
-    "sync();"
-    "restat();"
+    "restat(); applyView();"
     "}"
     "function del(btn) {"
-    "var list = ids();"
-    "if (!list.length) { return; }"
+    "var list = ids(); if (!list.length) { return; }"
     "if (btn.getAttribute('data-armed') !== '1') {"
-    "btn.setAttribute('data-armed', '1');"
-    "label(btn, '确认删除 ' + list.length + ' 条？');"
+    "btn.setAttribute('data-armed', '1'); label(btn, '确认删除 ' + list.length + ' 项？');"
     "if (window.__srnDelTimer) { clearTimeout(window.__srnDelTimer); }"
-    "window.__srnDelTimer = setTimeout(function () {"
-    "btn.setAttribute('data-armed', '0'); sync();"
-    "}, 5000);"
+    "window.__srnDelTimer = setTimeout(function () { btn.setAttribute('data-armed', '0'); sync(); }, 5000);"
     "return;"
     "}"
     "if (window.__srnDelTimer) { clearTimeout(window.__srnDelTimer); window.__srnDelTimer = null; }"
-    "btn.setAttribute('data-armed', '0');"
-    "btn.disabled = true;"
-    "btn.style.opacity = '0.6';"
-    "label(btn, '删除中…');"
+    "btn.setAttribute('data-armed', '0'); btn.disabled = true; btn.style.opacity = '0.6'; label(btn, '删除中…');"
     "post('clear', { ids: list }, function (ok, r) {"
-    "btn.disabled = false;"
-    "btn.style.opacity = '1';"
-    "label(btn, '删除选中');"
-    "if (!ok) {"
-    "sync();"
-    "hint('删除失败：' + ((r && r.message) || '未知错误'), true);"
+    "btn.disabled = false; btn.style.opacity = '1'; label(btn, '删除选中');"
+    "if (!ok) { sync(); toast('删除失败：' + ((r && r.message) || '未知错误'), true); return; }"
+    "drop(list);"
+    "toast('已删除 ' + (r.removed || list.length) + ' 个订阅卡片'"
+    "+ (r.dedupe_cleared ? '，同步清除 ' + r.dedupe_cleared + ' 条去重缓存' : '') + '，之后可再次提醒');"
+    "});"
+    "}"
+    "function delOne(btn, id) {"
+    "if (!id) { return; }"
+    "if (btn.getAttribute('data-armed') !== '1') {"
+    "btn.setAttribute('data-armed', '1'); btn.textContent = '确认?';"
+    "setTimeout(function () { if (btn && btn.parentNode) { btn.setAttribute('data-armed', '0'); btn.textContent = '删除'; } }, 4000);"
     "return;"
     "}"
-    "drop(list);"
-    "hint('已删除 ' + (r.removed || list.length) + ' 条记录'"
-    "+ (r.dedupe_cleared ? '，同步清除 ' + r.dedupe_cleared + ' 条去重缓存' : '')"
-    "+ '，这些资源之后可以再次提醒');"
+    "btn.disabled = true; btn.textContent = '删除中';"
+    "post('clear', { ids: [id] }, function (ok, r) {"
+    "if (!ok) { btn.disabled = false; btn.setAttribute('data-armed', '0'); btn.textContent = '删除';"
+    "toast('删除失败：' + ((r && r.message) || '未知错误'), true); return; }"
+    "drop([id]);"
+    "toast('已删除该订阅卡片'"
+    "+ (r.dedupe_cleared ? '，同步清除 ' + r.dedupe_cleared + ' 条去重缓存' : '') + '，之后可再次提醒');"
+    "});"
+    "}"
+    "function pushOne(btn, id) {"
+    "if (!id) { return; }"
+    "btn.disabled = true; btn.textContent = '推送中';"
+    "post('push', { ids: [id] }, function (ok, r) {"
+    "btn.disabled = false; btn.textContent = '重推';"
+    "if (!ok) { toast('推送失败：' + ((r && r.message) || '未知错误'), true); return; }"
+    "toast((r && r.message) || '已重新推送该订阅通知');"
     "});"
     "}"
     "function clearAll(btn) {"
     "if (btn.getAttribute('data-armed') !== '1') {"
-    "btn.setAttribute('data-armed', '1');"
-    "btn.textContent = '确认全部清除？';"
+    "btn.setAttribute('data-armed', '1'); btn.textContent = '确认全部清除？';"
     "if (window.__srnClearTimer) { clearTimeout(window.__srnClearTimer); }"
-    "window.__srnClearTimer = setTimeout(function () {"
-    "btn.setAttribute('data-armed', '0'); btn.textContent = '全部清除';"
-    "}, 4000);"
+    "window.__srnClearTimer = setTimeout(function () { btn.setAttribute('data-armed', '0'); btn.textContent = '全部清除'; }, 4000);"
     "return;"
     "}"
     "if (window.__srnClearTimer) { clearTimeout(window.__srnClearTimer); window.__srnClearTimer = null; }"
-    "btn.setAttribute('data-armed', '0');"
-    "btn.disabled = true;"
-    "btn.textContent = '清除中…';"
+    "btn.setAttribute('data-armed', '0'); btn.disabled = true; btn.textContent = '清除中…';"
     "post('clear', { ids: [] }, function (ok, r) {"
-    "btn.disabled = false;"
-    "btn.textContent = '全部清除';"
-    "if (!ok) {"
-    "hint('清除失败：' + ((r && r.message) || '未知错误'), true);"
-    "return;"
-    "}"
+    "btn.disabled = false; btn.textContent = '全部清除';"
+    "if (!ok) { toast('清除失败：' + ((r && r.message) || '未知错误'), true); return; }"
     "var cards = rows(), i;"
-    "for (i = 0; i < cards.length; i++) {"
-    "if (cards[i].parentNode) { cards[i].parentNode.removeChild(cards[i]); }"
-    "}"
-    "sel = {};"
-    "sync();"
-    "restat();"
-    "hint('已清空全部通知记录与去重缓存');"
+    "for (i = 0; i < cards.length; i++) { if (cards[i].parentNode) { cards[i].parentNode.removeChild(cards[i]); } }"
+    "state.sel = {}; restat(); applyView();"
+    "toast('已清空全部通知记录与去重缓存');"
     "});"
     "}"
     "function push(btn) {"
-    "var list = ids();"
-    "if (!list.length) { return; }"
-    "btn.setAttribute('data-busy', '1');"
-    "btn.disabled = true;"
-    "btn.style.opacity = '0.6';"
-    "label(btn, '推送中…');"
+    "var list = ids(); if (!list.length) { return; }"
+    "btn.setAttribute('data-busy', '1'); btn.disabled = true; btn.style.opacity = '0.6'; label(btn, '推送中…');"
     "post('push', { ids: list }, function (ok, r) {"
-    "btn.setAttribute('data-busy', '0');"
-    "btn.style.opacity = '1';"
-    "label(btn, '推送选中');"
-    "sync();"
-    "if (!ok) {"
-    "hint('推送失败：' + ((r && r.message) || '未知错误'), true);"
-    "return;"
-    "}"
-    "hint((r && r.message) || ('已推送 ' + list.length + ' 条'));"
+    "btn.setAttribute('data-busy', '0'); btn.style.opacity = '1'; label(btn, '推送选中'); sync();"
+    "if (!ok) { toast('推送失败：' + ((r && r.message) || '未知错误'), true); return; }"
+    "toast((r && r.message) || ('已推送 ' + list.length + ' 项'));"
     "});"
     "}"
-    "sync();"
-    "return { toggle: toggle, all: all, del: del, clearAll: clearAll, push: push, sync: sync };"
+    "function init() {"
+    "state.sel = {}; state.status = 'all'; state.kw = ''; state.limit = " + str(_PAGE_SIZE) + ";"
+    "var s = q('srn-search'); if (s) { s.value = ''; }"
+    "var bs = document.querySelectorAll('.srn-flt'), i;"
+    "for (i = 0; i < bs.length; i++) { bs[i].classList.toggle('active', bs[i].id === 'srn-flt-all'); }"
+    "var cbs = document.querySelectorAll('input.srn-cb'); for (i = 0; i < cbs.length; i++) { cbs[i].checked = false; }"
+    "var rs = rows(); for (i = 0; i < rs.length; i++) { rs[i].classList.remove('srn-on'); }"
+    "restat(); applyView();"
+    "}"
+    "init();"
+    "return { init: init, toggle: toggle, all: all, setFilter: setFilter, onSearch: onSearch,"
+    "loadMore: loadMore, toggleItems: toggleItems, del: del, delOne: delOne, pushOne: pushOne,"
+    "clearAll: clearAll, push: push, toggleHelp: toggleHelp, hideToast: hideToast, sync: sync };"
     "})()"
 )
 
@@ -307,6 +480,254 @@ _PAGE_JS = (
 def _escape_attr(script: str) -> str:
     """把脚本转义成可放进 HTML 属性的形式，浏览器解析属性时会再还原。"""
     return script.replace("&", "&amp;").replace('"', "&quot;")
+
+
+def _esc(value: Any) -> str:
+    """安全转义插入 HTML 的文本。"""
+    return html.escape(str(value or ""), quote=True)
+
+
+def _fmt_short_time(ts: float) -> str:
+    """格式化简短时间戳。"""
+    try:
+        return datetime.fromtimestamp(float(ts)).strftime("%m-%d %H:%M")
+    except Exception:
+        return ""
+
+
+def _fmt_full_time(ts: float) -> str:
+    """格式化完整时间戳。"""
+    try:
+        return datetime.fromtimestamp(float(ts)).strftime("%Y-%m-%d %H:%M:%S")
+    except Exception:
+        return ""
+
+
+def _reason_short_label(reason: str) -> str:
+    """返回拦截原因的短标签。"""
+    if reason in _REASON_SHORT:
+        return _REASON_SHORT[reason]
+    if reason in _SHORT_TO_REASON:
+        return reason
+    if "洗版" in reason or "升级" in reason:
+        return "洗版"
+    if "优先级" in reason:
+        return "优先级"
+    if "筛选" in reason:
+        return "筛选"
+    return reason[:8] if reason else "拦截"
+
+
+def _parse_items_from_text(text: str, ts: float) -> List[Dict[str, Any]]:
+    """从旧版纯文本通知正文中解析资源列表，用于历史记录合并与结构化展示。"""
+    if not text:
+        return []
+    merged_reason = ""
+    raw_lines = text.splitlines()
+    for line in raw_lines:
+        matched = _QUOTE_REASON_RE.match(line.strip())
+        if matched:
+            merged_reason = matched.group(1).strip()
+            break
+
+    items: List[Dict[str, Any]] = []
+    for line in raw_lines:
+        matched = _BULLET_RE.match(line.strip())
+        if not matched:
+            continue
+        body = matched.group(1).strip()
+        if _OMITTED_RE.match(body):
+            continue
+        short_reason = (matched.group(2) or "").strip()
+        if "｜" in body:
+            site, title = body.split("｜", 1)
+            site = site.strip()
+            title = title.strip()
+        else:
+            site, title = "", body
+        reason = _SHORT_TO_REASON.get(short_reason, short_reason) if short_reason else merged_reason
+        items.append({
+            "id": "",
+            "site": site,
+            "title": title,
+            "reason": reason or REASON_FILTER_FALLBACK,
+            "first_seen": ts,
+            "last_seen": ts,
+            "is_new": False,
+        })
+    return items
+
+
+def _item_merge_key(item: Dict[str, Any]) -> str:
+    """资源条目的去重键：优先 resource_id，否则按站点+标题。"""
+    rid = str(item.get("id") or "").strip()
+    if rid:
+        return f"id:{rid}"
+    site = str(item.get("site") or "").strip().lower()
+    title = str(item.get("title") or "").strip().lower()
+    return f"st:{site}|{title}"
+
+
+def _record_merge_key(record: Dict[str, Any]) -> str:
+    """订阅卡片的合并键：优先 subscribe_key，旧数据按订阅名兜底。"""
+    sub_key = str(record.get("subscribe_key") or "").strip()
+    if sub_key:
+        return f"sk:{sub_key}"
+    name = str(record.get("subscription") or "").strip().lower()
+    return f"nm:{name}"
+
+
+def _merge_resource_items(
+    existing: List[Dict[str, Any]],
+    incoming: List[Dict[str, Any]],
+    mark_new: bool = False,
+) -> List[Dict[str, Any]]:
+    """按资源键合并两批拦截资源，保留较早首次时间并更新原因与最近时间。"""
+    merged: Dict[str, Dict[str, Any]] = {}
+    for raw in existing:
+        if not isinstance(raw, dict):
+            continue
+        key = _item_merge_key(raw)
+        if not key or key == "st:|":
+            continue
+        item = dict(raw)
+        item["is_new"] = False
+        merged[key] = item
+
+    for raw in incoming:
+        if not isinstance(raw, dict):
+            continue
+        key = _item_merge_key(raw)
+        if not key or key == "st:|":
+            continue
+        ts_last = float(raw.get("last_seen") or time.time())
+        ts_first = float(raw.get("first_seen") or ts_last)
+        if key in merged:
+            cur = merged[key]
+            cur["site"] = str(raw.get("site") or cur.get("site") or "")
+            cur["title"] = str(raw.get("title") or cur.get("title") or "")
+            cur["reason"] = str(raw.get("reason") or cur.get("reason") or "")
+            if raw.get("id") and not cur.get("id"):
+                cur["id"] = str(raw["id"])
+            cur["first_seen"] = min(float(cur.get("first_seen") or ts_first), ts_first)
+            cur["last_seen"] = max(float(cur.get("last_seen") or ts_last), ts_last)
+            cur["is_new"] = False
+        else:
+            merged[key] = {
+                "id": str(raw.get("id") or ""),
+                "site": str(raw.get("site") or ""),
+                "title": str(raw.get("title") or "未知资源"),
+                "reason": str(raw.get("reason") or REASON_FILTER_FALLBACK),
+                "first_seen": ts_first,
+                "last_seen": ts_last,
+                "is_new": bool(mark_new),
+            }
+
+    result = sorted(
+        merged.values(),
+        key=lambda x: (float(x.get("last_seen") or 0), x.get("site") or "", x.get("title") or ""),
+        reverse=True,
+    )
+    return result[:_MAX_MERGED_ITEMS]
+
+
+def _record_items(record: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """读取记录里的结构化资源列表，旧数据自动从 text 解析。"""
+    raw_items = record.get("items")
+    if isinstance(raw_items, list) and raw_items:
+        return [item for item in raw_items if isinstance(item, dict)]
+    ts = float(record.get("time") or time.time())
+    return _parse_items_from_text(str(record.get("text") or ""), ts)
+
+
+def _merge_two_records(base: Dict[str, Any], newer: Dict[str, Any], mark_new: bool = False) -> Dict[str, Any]:
+    """合并两条属于同一订阅的通知记录。"""
+    base_time = float(base.get("time") or 0)
+    newer_time = float(newer.get("time") or 0)
+    older, latest = (base, newer) if newer_time >= base_time else (newer, base)
+
+    base_items = _record_items(older)
+    newer_items = _record_items(latest)
+    items = _merge_resource_items(base_items, newer_items, mark_new=mark_new)
+
+    seen_ids = set()
+    resource_ids: List[str] = []
+    for source in (
+        older.get("resource_ids") or [],
+        latest.get("resource_ids") or [],
+        [item.get("id") for item in items if item.get("id")],
+    ):
+        for rid in source:
+            sid = str(rid or "").strip()
+            if sid and sid not in seen_ids:
+                seen_ids.add(sid)
+                resource_ids.append(sid)
+
+    first_time = min(
+        float(older.get("first_time") or older.get("time") or newer_time),
+        float(latest.get("first_time") or latest.get("time") or base_time),
+    )
+    latest_time = max(base_time, newer_time)
+    rounds = int(older.get("rounds") or 1) + int(latest.get("rounds") or 1)
+    merged_count = len(items) if items else max(
+        int(older.get("count") or 0),
+        int(latest.get("count") or 0),
+    )
+    poster = latest.get("poster") or older.get("poster")
+    return {
+        "id": str(older.get("id") or latest.get("id") or uuid.uuid4().hex[:12]),
+        "time": latest_time,
+        "first_time": first_time,
+        "subscription": str(latest.get("subscription") or older.get("subscription") or "订阅"),
+        "count": merged_count,
+        "last_count": int(latest.get("last_count") or latest.get("count") or 0),
+        "rounds": rounds,
+        "text": str(latest.get("text") or older.get("text") or ""),
+        "status": str(latest.get("status") or older.get("status") or "success"),
+        "error": latest.get("error"),
+        "channels": str(latest.get("channels") or older.get("channels") or ""),
+        "poster": poster if isinstance(poster, str) else None,
+        "subscribe_key": str(latest.get("subscribe_key") or older.get("subscribe_key") or ""),
+        "resource_ids": resource_ids,
+        "items": items,
+    }
+
+
+def _compact_history(history: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], bool]:
+    """幂等整理历史记录：补齐 ID、结构化 items，并按订阅合并重复卡片。"""
+    changed = False
+    ordered = sorted(history, key=lambda item: float(item.get("time") or 0))
+    by_key: Dict[str, Dict[str, Any]] = {}
+    for raw in ordered:
+        item = dict(raw)
+        if not str(item.get("id") or ""):
+            item["id"] = uuid.uuid4().hex[:12]
+            changed = True
+        if not isinstance(item.get("items"), list):
+            item["items"] = _record_items(item)
+            changed = True
+        if "first_time" not in item:
+            item["first_time"] = float(item.get("time") or time.time())
+            changed = True
+        if "rounds" not in item:
+            item["rounds"] = 1
+            changed = True
+        if "last_count" not in item:
+            item["last_count"] = int(item.get("count") or 0)
+            changed = True
+
+        key = _record_merge_key(item)
+        if key in by_key:
+            by_key[key] = _merge_two_records(by_key[key], item, mark_new=False)
+            changed = True
+        else:
+            by_key[key] = item
+
+    compacted = sorted(by_key.values(), key=lambda item: float(item.get("time") or 0))
+    if len(compacted) > _MAX_HISTORY:
+        compacted = compacted[-_MAX_HISTORY:]
+        changed = True
+    return compacted, changed
 
 
 def _subscribe_key(subscribe: Any) -> str:
@@ -366,11 +787,11 @@ class SubscribeRuleNotifier(_PluginBase):
     # 插件名称
     plugin_name = "订阅规则拦截提醒"
     # 插件描述
-    plugin_desc = "订阅搜索找到匹配资源、但被过滤规则拦截未下载时，通过 QQ、企业微信（应用/群机器人 Webhook）或 MP 通知中心提醒；插件详情页可查看推送记录，同一资源不会反复打扰。"
+    plugin_desc = "订阅搜索找到匹配资源、但被过滤规则拦截未下载时，通过 QQ、企业微信（应用/群机器人 Webhook）或 MP 通知中心提醒；详情页按订阅合并展示并原地更新拦截详情。"
     # 插件图标
     plugin_icon = "QQ_A.png"
     # 插件版本
-    plugin_version = "1.0.7"
+    plugin_version = "1.1.0"
     # 插件作者
     plugin_author = "BigRiceFrog"
     # 作者主页
@@ -600,8 +1021,8 @@ class SubscribeRuleNotifier(_PluginBase):
     def clear_cache(self, payload: Optional[Dict[str, Any]] = Body(default=None)) -> Dict[str, Any]:
         """删除详情页记录。
 
-        传入 ids 时只删除选中的记录，并同步清除这些记录对应资源的去重缓存，
-        删除后同一资源可以再次提醒；不传 ids（或传空列表）时清空全部记录与缓存。
+        传入 ids 时只删除选中的订阅合并卡片，并同步清除该卡片下所有关联资源的去重缓存，
+        删除后这些资源可以再次提醒；不传 ids（或传空列表）时清空全部记录与缓存。
         """
         raw_ids = payload.get("ids") if isinstance(payload, dict) else None
         record_ids = [str(item) for item in raw_ids] if isinstance(raw_ids, (list, tuple)) else []
@@ -627,7 +1048,7 @@ class SubscribeRuleNotifier(_PluginBase):
                 self.save_data("notify_history", kept)
                 dedupe_cleared = self._forget_notified(removed)
             logger.info(
-                f"{self.LOG_TAG}已删除 {len(removed)} 条通知记录，"
+                f"{self.LOG_TAG}已删除 {len(removed)} 个订阅卡片，"
                 f"同步清除 {dedupe_cleared} 条去重缓存"
             )
             return {"success": True, "removed": len(removed), "dedupe_cleared": dedupe_cleared}
@@ -676,21 +1097,17 @@ class SubscribeRuleNotifier(_PluginBase):
                 len(items),
                 _subscribe_key(subscribe),
                 resource_ids,
+                items,
             ),
             daemon=True,
             name="SubscribeRuleNotifier",
         ).start()
 
     def _format_body(self, items: List[Dict[str, Any]]) -> str:
-        """拼装正文：原生无序列表 + 引用块，QQ 与企业微信的 Markdown 均能正常渲染。
-
-        条目只保留「站点｜标题」，全部原因相同时合并成一行引用，
-        避免手机端窄屏下每行都挂一段重复的长括号而被挤成多行。
-        """
+        """拼装正文：原生无序列表 + 引用块，QQ 与企业微信的 Markdown 均能正常渲染。"""
         total = len(items)
         shown = items[: self._max_items]
         reasons = {str(item.get("reason") or "") for item in shown}
-        # 原因唯一且无截断时才合并，避免引用块与实际列出的条目对不上
         merged_reason = reasons.pop() if len(reasons) == 1 and total == len(shown) else ""
 
         lines = [f"本轮找到 {total} 个匹配资源，均未命中下载规则：", ""]
@@ -754,8 +1171,9 @@ class SubscribeRuleNotifier(_PluginBase):
 
     def _send_to_channels(self, title: str, text: str, image: Optional[str],
                           poster: Optional[str], subscription: str, count: int,
-                          subscribe_key: str, resource_ids: List[str]) -> None:
-        """按选择的多渠道推送，并只写入一条详情页记录。"""
+                          subscribe_key: str, resource_ids: List[str],
+                          items: Optional[List[Dict[str, Any]]] = None) -> None:
+        """按选择的多渠道推送，并按订阅合并写入详情页记录。"""
         selected = self._normalize_channels(self._channels)
         errors = self._deliver(title, text, image, poster)
 
@@ -772,6 +1190,7 @@ class SubscribeRuleNotifier(_PluginBase):
             poster,
             subscribe_key,
             resource_ids,
+            items,
         )
 
     def re_push(self, payload: Optional[Dict[str, Any]] = Body(default=None)) -> Dict[str, Any]:
@@ -848,7 +1267,6 @@ class SubscribeRuleNotifier(_PluginBase):
             name = str(item.get("subscription") or "订阅")
             text = str(item.get("text") or "")
             poster = item.get("poster") if isinstance(item.get("poster"), str) else None
-            # 记录里只存了竖版海报，重推时同时用作图文封面
             errors = self._deliver(f"订阅规则拦截 · {name}", text, poster, poster)
             if errors:
                 failed.append(f"{name}（{'; '.join(errors)}）")
@@ -871,12 +1289,7 @@ class SubscribeRuleNotifier(_PluginBase):
         self.post_message(**kwargs)
 
     def _send_wecom_webhook(self, title: str, text: str, image: Optional[str]) -> None:
-        """通过企业微信群机器人 Webhook 推送 Markdown 消息。
-
-        群机器人只校验 Webhook 地址里的 key，不校验出口 IP，动态公网 IP 也能直接用，
-        也不需要配置企业微信应用。正文上限 4096 字节，超出按字节截断；封面图另发一条
-        图片消息，失败只记日志，不影响文字提醒。
-        """
+        """通过企业微信群机器人 Webhook 推送 Markdown 消息。"""
         webhook = (self._wecom_webhook or "").strip()
         if not webhook.startswith(("http://", "https://")):
             raise ValueError("未在插件设置中填写企微群机器人 Webhook 地址")
@@ -966,231 +1379,315 @@ class SubscribeRuleNotifier(_PluginBase):
     def _prune_history(self) -> None:
         """按保存天数清理持久化的通知记录。"""
         try:
-            data = self.get_data("notify_history")
-            if not isinstance(data, list):
-                return
-            kept = self._load_history()[-_MAX_HISTORY:]
-            if len(kept) != len(data):
-                self.save_data("notify_history", kept)
+            with _HISTORY_LOCK:
+                data = self.get_data("notify_history")
+                if not isinstance(data, list):
+                    return
+                kept, _ = _compact_history(self._load_history())
+                if len(kept) != len(data):
+                    self.save_data("notify_history", kept)
         except Exception as error:
             logger.error(f"{self.LOG_TAG}清理通知历史失败：{error}")
 
     def _record_history(self, subscription: str, count: int, text: str,
                         status: str, error_message: Optional[str],
                         channels: str, poster: Optional[str],
-                        subscribe_key: str = "", resource_ids: Optional[List[str]] = None) -> None:
-        """追加一条通知记录，受并发锁保护并裁剪条数。
+                        subscribe_key: str = "",
+                        resource_ids: Optional[List[str]] = None,
+                        items: Optional[List[Dict[str, Any]]] = None) -> None:
+        """按订阅合并写入通知记录：同一订阅原地更新详情，资源按 ID 去重合并。"""
+        now = time.time()
+        structured_items = []
+        for raw in (items or []):
+            if isinstance(raw, dict):
+                structured_items.append({
+                    "id": str(raw.get("id") or ""),
+                    "site": str(raw.get("site") or ""),
+                    "title": str(raw.get("title") or "未知资源"),
+                    "reason": str(raw.get("reason") or REASON_FILTER_FALLBACK),
+                    "first_seen": now,
+                    "last_seen": now,
+                    "is_new": True,
+                })
+        if not structured_items:
+            structured_items = _parse_items_from_text(text, now)
 
-        记录的 id 用于详情页多选删除；subscribe_key + resource_ids 让删除记录时
-        能精确定位并清除对应的去重缓存，不必清空全部缓存。
-        """
+        incoming: Dict[str, Any] = {
+            "id": uuid.uuid4().hex[:12],
+            "time": now,
+            "first_time": now,
+            "subscription": subscription,
+            "count": len(structured_items) or int(count),
+            "last_count": int(count),
+            "rounds": 1,
+            "text": text,
+            "status": status,
+            "error": error_message,
+            "channels": channels,
+            "poster": poster if isinstance(poster, str) else None,
+            "subscribe_key": subscribe_key,
+            "resource_ids": list(resource_ids or []),
+            "items": structured_items,
+        }
         try:
             with _HISTORY_LOCK:
-                history = self._load_history()
-                history.append({
-                    "id": uuid.uuid4().hex[:12],
-                    "time": time.time(),
-                    "subscription": subscription,
-                    "count": int(count),
-                    "text": text,
-                    "status": status,
-                    "error": error_message,
-                    "channels": channels,
-                    "poster": poster if isinstance(poster, str) else None,
-                    "subscribe_key": subscribe_key,
-                    "resource_ids": list(resource_ids or []),
-                })
+                history, _ = _compact_history(self._load_history())
+                merge_key = _record_merge_key(incoming)
+                merged_idx = -1
+                for idx, cur in enumerate(history):
+                    if _record_merge_key(cur) == merge_key:
+                        merged_idx = idx
+                        break
+                if merged_idx >= 0:
+                    history[merged_idx] = _merge_two_records(
+                        history[merged_idx], incoming, mark_new=True
+                    )
+                else:
+                    history.append(incoming)
+                history.sort(key=lambda item: float(item.get("time") or 0))
                 history = history[-_MAX_HISTORY:]
                 self.save_data("notify_history", history)
         except Exception as error:
             logger.error(f"{self.LOG_TAG}记录通知历史失败：{error}")
 
     def _ensure_history_ids(self) -> List[Dict[str, Any]]:
-        """为旧版本写入的记录补发 id，保证详情页可以勾选删除。"""
+        """幂等补齐旧记录 ID、结构化明细并按订阅合并重复卡片。"""
         with _HISTORY_LOCK:
-            history = self._load_history()
-            changed = False
-            for item in history:
-                if not str(item.get("id") or ""):
-                    item["id"] = uuid.uuid4().hex[:12]
-                    changed = True
+            history, changed = _compact_history(self._load_history())
             if changed:
                 self.save_data("notify_history", history)
         return history
 
-    def get_page(self) -> List[dict]:
-        """渲染详情页：展示最近的通知推送记录，支持勾选后删除。"""
-        history = sorted(self._ensure_history_ids(), key=lambda item: item["time"], reverse=True)
-        total = len(history)
-        success = sum(1 for item in history if item.get("status") == "success")
-        latest = (
-            datetime.fromtimestamp(history[0]["time"]).strftime("%Y-%m-%d %H:%M")
-            if history else "暂无记录"
+    def _render_card_html(self, item: Dict[str, Any]) -> str:
+        """渲染单个订阅的合并拦截卡片 HTML（全部用户文本严格转义）。"""
+        record_id = _esc(item.get("id") or "")
+        failed = item.get("status") != "success"
+        status_key = "failed" if failed else "success"
+        ts = float(item.get("time") or 0)
+        first_ts = float(item.get("first_time") or ts)
+        rounds = int(item.get("rounds") or 1)
+        last_count = int(item.get("last_count") or 0)
+        sub_name = str(item.get("subscription") or "订阅")
+        channels = str(item.get("channels") or "")
+        error_msg = str(item.get("error") or "").strip() if failed else ""
+        items = _record_items(item)
+        total_items = len(items) if items else int(item.get("count") or 0)
+
+        poster = item.get("poster")
+        if isinstance(poster, str) and poster.startswith(("http://", "https://")):
+            poster_html = (
+                f'<img class="srn-poster-img" src="{_esc(poster)}" '
+                f'alt="" loading="lazy" referrerpolicy="no-referrer">'
+            )
+        else:
+            poster_html = '<div class="srn-poster-empty">无图</div>'
+
+        search_parts = [sub_name, channels]
+        for entry in items:
+            search_parts.append(str(entry.get("site") or ""))
+            search_parts.append(str(entry.get("title") or ""))
+            search_parts.append(str(entry.get("reason") or ""))
+        search_attr = _esc(" ".join(search_parts).lower())
+
+        badge_cls = "srn-badge-err" if failed else "srn-badge-ok"
+        badge_txt = "失败" if failed else "成功"
+        head_bits = [
+            f'<span class="srn-badge {badge_cls}">{badge_txt}</span>',
+            f'<span class="srn-title">{_esc(sub_name)}</span>',
+            f'<span class="srn-badge srn-badge-info">共 {total_items} 条资源</span>',
+        ]
+        if rounds > 1:
+            round_txt = f"第 {rounds} 次更新"
+            if last_count > 0:
+                round_txt += f" · 本轮 +{last_count}"
+            head_bits.append(f'<span class="srn-meta">{_esc(round_txt)}</span>')
+        if channels:
+            head_bits.append(f'<span class="srn-meta">{_esc(channels)}</span>')
+        time_title = _esc(
+            f"最近更新：{_fmt_full_time(ts)}"
+            + (f"\n首次拦截：{_fmt_full_time(first_ts)}" if first_ts and first_ts < ts else "")
+        )
+        head_bits.append(f'<span class="srn-meta" title="{time_title}">{_esc(_fmt_short_time(ts))}</span>')
+        head_bits.append(
+            '<span class="srn-actions">'
+            f'<button type="button" class="srn-act" onclick="__srn.pushOne(this,\'{record_id}\')">重推</button>'
+            f'<button type="button" class="srn-act srn-act-del" onclick="__srn.delOne(this,\'{record_id}\')">删除</button>'
+            '</span>'
         )
 
-        rows = []
-        for item in history:
-            failed = item.get("status") != "success"
-            poster = item.get("poster")
-            if isinstance(poster, str) and poster.startswith(("http://", "https://")):
-                poster_cell: Dict[str, Any] = {
-                    "component": "VImg",
-                    "props": {
-                        "src": poster,
-                        "width": 60,
-                        "height": 90,
-                        "cover": True,
-                        "rounded": "md",
-                        "class": "bg-grey-lighten-3",
-                        "style": {"width": "60px", "height": "90px"},
-                    },
-                }
-            else:
-                poster_cell = {
-                    "component": "div",
-                    "props": {"class": "d-flex align-center justify-center bg-grey-lighten-3 "
-                                               "rounded text-medium-emphasis",
-                              "style": {"width": "60px", "height": "90px", "fontSize": "11px"}},
-                    "text": "无图",
-                }
+        error_html = (
+            f'<div class="srn-err-box">最近推送失败：{_esc(error_msg)}</div>'
+            if error_msg else ""
+        )
 
-            meta: List[Dict[str, Any]] = [
-                {
-                    "component": "VChip",
-                    "props": {"size": "x-small", "variant": "flat", "rounded": "pill",
-                              "color": "error" if failed else "success"},
-                    "text": "失败" if failed else "成功",
-                },
-                {
-                    "component": "span",
-                    "props": {"style": {"fontSize": "13px", "fontWeight": "500"}},
-                    "text": item.get("subscription") or "订阅",
-                },
-                {
-                    "component": "span",
-                    "props": {"class": "text-medium-emphasis", "style": {"fontSize": "12px"}},
-                    "text": f"命中 {item.get('count', 0)} 条",
-                },
-            ]
-            if item.get("channels"):
-                meta.append({
-                    "component": "span",
-                    "props": {"class": "text-medium-emphasis", "style": {"fontSize": "12px"}},
-                    "text": item.get("channels"),
-                })
+        item_rows: List[str] = []
+        for idx, entry in enumerate(items):
+            site = str(entry.get("site") or "").strip()
+            title = str(entry.get("title") or "").strip()
+            reason = str(entry.get("reason") or "")
+            last_seen = float(entry.get("last_seen") or ts)
+            extra_cls = " srn-item-extra" if idx >= _VISIBLE_ITEMS else ""
+            site_html = f'<span class="srn-site">{_esc(site)}</span>' if site else ""
+            new_html = '<span class="srn-badge srn-badge-new">新</span>' if entry.get("is_new") else ""
+            reason_html = (
+                f'<span class="srn-reason" title="{_esc(reason)}">{_esc(_reason_short_label(reason))}</span>'
+                if reason else ""
+            )
+            time_html = (
+                f'<span class="srn-item-time">{_esc(_fmt_short_time(last_seen))}</span>'
+                if last_seen else ""
+            )
+            item_rows.append(
+                f'<div class="srn-item{extra_cls}">'
+                f'{site_html}{new_html}'
+                f'<span class="srn-item-title">{_esc(title)}</span>'
+                f'{reason_html}{time_html}'
+                '</div>'
+            )
 
-            record_id = str(item.get("id") or "")
-            check_cell: Dict[str, Any] = {
-                "component": "div",
-                "props": {"class": "srn-check"},
-                "html": (
-                    f'<input type="checkbox" class="srn-cb" data-id="{record_id}" '
-                    f"onclick=\"__srn.toggle(this,'{record_id}')\">"
-                ) if record_id else "",
-            }
+        items_html = f'<div class="srn-items">{"".join(item_rows)}</div>' if item_rows else ""
+        more_btn = ""
+        if len(items) > _VISIBLE_ITEMS:
+            more_label = f"展开其余 {len(items) - _VISIBLE_ITEMS} 条资源"
+            more_btn = (
+                f'<button type="button" class="srn-more-items" '
+                f'data-more-label="{_esc(more_label)}" '
+                'onclick="__srn.toggleItems(this)">'
+                f'{_esc(more_label)}</button>'
+            )
 
-            rows.append({
-                "component": "VCard",
-                "props": {"variant": "flat", "rounded": "lg", "class": "mb-3 srn-row",
-                          "data-id": record_id,
-                          "data-status": "failed" if failed else "success",
-                          "data-time": str(item["time"]),
-                          "style": {"border": "1px solid rgba(0, 0, 0, 0.08)"}},
-                "content": [{
-                    "component": "VCardText",
-                    "props": {"class": "pa-3"},
-                    "content": [{
-                        "component": "VRow",
-                        "props": {"no-gutters": True, "align": "start"},
-                        "content": [
-                            {
-                                "component": "VCol",
-                                "props": {"cols": "auto", "class": "pr-1 py-1"},
-                                "content": [check_cell],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": "auto", "class": "pr-3 py-1"},
-                                "content": [poster_cell],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"class": "py-1"},
-                                "content": [
-                                    {
-                                        "component": "div",
-                                        "props": {"class": "d-flex flex-wrap align-center",
-                                                  "style": {"gap": "8px"}},
-                                        "content": meta + [
-                                            {
-                                                "component": "span",
-                                                "props": {"class": "text-medium-emphasis",
-                                                          "style": {"fontSize": "12px"}},
-                                                "text": datetime.fromtimestamp(
-                                                    item["time"]).strftime("%Y-%m-%d %H:%M:%S"),
-                                            }
-                                        ],
-                                    },
-                                    {
-                                        "component": "div",
-                                        "props": {
-                                            "class": "text-medium-emphasis mt-2",
-                                            "style": {"fontSize": "13px", "whiteSpace": "pre-wrap",
-                                                      "overflowWrap": "anywhere", "lineHeight": "1.5",
-                                                      "maxHeight": "180px", "overflow": "auto"},
-                                        },
-                                        "text": item.get("error") or (item.get("text") or ""),
-                                    },
-                                ],
-                            },
-                        ],
-                    }],
-                }],
+        foot_html = ""
+        if not item_rows and item.get("text"):
+            foot_html = f'<div class="srn-foot">{_esc(item.get("text"))}</div>'
+        elif rounds > 1 and first_ts and first_ts < ts:
+            foot_html = f'<div class="srn-foot">首次拦截 {_esc(_fmt_short_time(first_ts))}，后续同订阅拦截已自动合并更新</div>'
+
+        return (
+            f'<div class="srn-row" data-id="{record_id}" data-status="{status_key}" '
+            f'data-time="{ts}" data-count="{total_items}" data-search="{search_attr}">'
+            '<div class="srn-card-layout">'
+            '<label class="srn-check">'
+            f'<input type="checkbox" class="srn-cb" data-id="{record_id}" '
+            f'onclick="__srn.toggle(this,\'{record_id}\')">'
+            '</label>'
+            f'<div class="srn-poster-wrap">{poster_html}</div>'
+            '<div class="srn-body">'
+            f'<div class="srn-head">{"".join(head_bits)}</div>'
+            f'{error_html}'
+            f'{items_html}'
+            f'{more_btn}'
+            f'{foot_html}'
+            '</div>'
+            '</div>'
+            '</div>'
+        )
+
+    def get_page(self) -> List[dict]:
+        """渲染详情页：按订阅合并展示拦截记录，支持筛选、搜索、分页、重推与删除。"""
+        history = sorted(
+            self._ensure_history_ids(),
+            key=lambda item: float(item.get("time") or 0),
+            reverse=True,
+        )
+        total = len(history)
+        success = sum(1 for item in history if item.get("status") == "success")
+        failed_count = total - success
+        total_items = sum(
+            len(_record_items(item)) or int(item.get("count") or 0)
+            for item in history
+        )
+        latest = _fmt_short_time(history[0]["time"]) if history else "暂无"
+        latest_full = _fmt_full_time(history[0]["time"]) if history else ""
+
+        missing_webhook = "wecom_bot" in self._normalize_channels(self._channels) and not self._wecom_webhook
+        warn_block: List[Dict[str, Any]] = []
+        if missing_webhook:
+            warn_block.append({
+                "component": "VAlert",
+                "props": {
+                    "type": "warning",
+                    "variant": "tonal",
+                    "density": "compact",
+                    "class": "mb-3",
+                    "text": "已勾选「企微群机器人」但未填写 Webhook 地址，该渠道推送会被跳过。请前往插件设置补充地址。",
+                },
             })
 
-        # 空态由工具条区块里的占位提示负责，这里不再插入占位行
+        state_pill_cls = "srn-pill srn-pill-ok" if self._enabled else "srn-pill srn-pill-warn"
+        state_pill_txt = "运行中" if self._enabled else "未启用"
+        channel_txt = self._channel_labels(self._normalize_channels(self._channels))
+        fail_cls = "srn-kpi-val srn-kpi-err" if failed_count else "srn-kpi-val"
 
-        # 工具条与空态始终下发，删除后由脚本直接改 DOM，避免整页刷新
         hide = ' style="display:none"'
-        show = ' style="display:block"'
-        bar_style = "" if history else hide
-        tip_style = "" if history else hide
-        empty_style = hide if history else show
-        toolbar_blocks: List[Dict[str, Any]] = [
-            {
-                "component": "div",
-                "html": (
-                    f"<style>{_PAGE_CSS}</style>"
-                    f'<div class="srn-bar"{bar_style}>'
-                    '<label class="srn-all">'
-                    '<input type="checkbox" id="srn-all" class="srn-cb" onclick="__srn.all(this)">'
-                    "<span>全选</span></label>"
-                    '<span class="srn-count" id="srn-count">未选择</span>'
-                    '<span class="srn-gap"></span>'
-                    '<button type="button" id="srn-push" class="srn-btn srn-primary" disabled '
-                    'onclick="__srn.push(this)"><span class="srn-txt">推送选中</span></button>'
-                    '<button type="button" id="srn-delete" class="srn-btn srn-danger" disabled '
-                    'onclick="__srn.del(this)"><span class="srn-txt">删除选中</span></button>'
-                    '<button type="button" id="srn-clear" class="srn-btn srn-ghost" '
-                    'onclick="__srn.clearAll(this)">全部清除</button>'
-                    "</div>"
-                    f'<div class="srn-tip" id="srn-tip"{tip_style}>'
-                    "勾选记录后可点「推送选中」把这条消息按当前渠道再发一次（用来测 Webhook）；"
-                    "「删除选中」只删勾选的记录并清除对应去重缓存，这些资源之后可以再次提醒；"
-                    "「全部清除」才会清空全部记录与缓存。</div>"
-                    f'<div class="srn-empty" id="srn-empty"{empty_style}>'
-                    "暂无通知记录</div>"
-                ),
-            }
-        ]
+        vis_style = "" if history else hide
+        empty_style = hide if history else ' style="display:block"'
+        empty_title = "暂无拦截记录"
+        empty_sub = (
+            "插件当前处于运行中：当订阅搜索命中资源但被规则拦截时，这里会按订阅合并显示。"
+            if self._enabled
+            else "插件尚未启用，请先在插件设置中打开开关并选择通知渠道。"
+        )
 
-        # 插件页只能下发组件树，交互逻辑靠这段脚本挂到全局对象上：
-        # 用一个加载失败的占位图触发 onerror，页面渲染完成即执行一次
+        cards_html = "".join(self._render_card_html(item) for item in history)
+        page_html = (
+            f"<style>{_PAGE_CSS}</style>"
+            '<div class="srn-stat-card">'
+            '<div class="srn-stat-grid">'
+            f'<div class="srn-kpi"><div class="srn-kpi-lbl">订阅卡片</div><div class="srn-kpi-val" id="srn-stat-total">{total}</div></div>'
+            f'<div class="srn-kpi"><div class="srn-kpi-lbl">累计拦截</div><div class="srn-kpi-val" id="srn-stat-items">{total_items}</div></div>'
+            f'<div class="srn-kpi"><div class="srn-kpi-lbl">推送失败</div><div class="{fail_cls}" id="srn-stat-fail">{failed_count}</div></div>'
+            f'<div class="srn-kpi"><div class="srn-kpi-lbl">最近更新</div><div class="srn-kpi-val srn-kpi-time" id="srn-stat-latest" title="{_esc(latest_full)}">{_esc(latest)}</div></div>'
+            '<div class="srn-meta-pills">'
+            f'<span class="{state_pill_cls}">{state_pill_txt}</span>'
+            f'<span class="srn-pill">{_esc(channel_txt)}</span>'
+            f'<span class="srn-pill">去重 {self._dedupe_days} 天</span>'
+            f'<span class="srn-pill">保留 {self._history_days} 天</span>'
+            '</div>'
+            '</div>'
+            '</div>'
+            f'<div class="srn-filter-bar" id="srn-filter-bar"{vis_style}>'
+            '<div class="srn-seg">'
+            f'<button type="button" id="srn-flt-all" class="srn-flt active" onclick="__srn.setFilter(\'all\',this)">全部 ({total})</button>'
+            f'<button type="button" id="srn-flt-ok" class="srn-flt" onclick="__srn.setFilter(\'success\',this)">成功 ({success})</button>'
+            f'<button type="button" id="srn-flt-fail" class="srn-flt" onclick="__srn.setFilter(\'failed\',this)">失败 ({failed_count})</button>'
+            '</div>'
+            '<input type="search" id="srn-search" class="srn-search" placeholder="搜索订阅名、站点或种子关键词…" oninput="__srn.onSearch(this)">'
+            '<button type="button" class="srn-btn-help" onclick="__srn.toggleHelp()">? 说明</button>'
+            '</div>'
+            '<div class="srn-help" id="srn-help">'
+            '同一订阅的多次拦截已自动合并为一张卡片，新增资源原地追加并标记「新」。'
+            '「重推 / 推送选中」会按当前渠道重新发送最近一轮通知（不新增记录、不动去重缓存）；'
+            '「删除 / 删除选中」会同步清除该卡片下所有关联资源的去重缓存，之后可再次提醒；'
+            '「全部清除」将清空所有记录与缓存。'
+            '</div>'
+            f'<div class="srn-bar" id="srn-bar"{vis_style}>'
+            '<label class="srn-all">'
+            '<input type="checkbox" id="srn-all" class="srn-cb" onclick="__srn.all(this)">'
+            '<span>全选</span></label>'
+            '<span class="srn-count" id="srn-count">未选择</span>'
+            '<span class="srn-gap"></span>'
+            '<button type="button" id="srn-push" class="srn-btn srn-btn-push" disabled onclick="__srn.push(this)"><span class="srn-txt">推送选中</span></button>'
+            '<button type="button" id="srn-delete" class="srn-btn srn-btn-del" disabled onclick="__srn.del(this)"><span class="srn-txt">删除选中</span></button>'
+            '<button type="button" id="srn-clear" class="srn-btn srn-btn-ghost" onclick="__srn.clearAll(this)">全部清除</button>'
+            '</div>'
+            '<div class="srn-toast" id="srn-toast">'
+            '<span id="srn-toast-msg"></span>'
+            '<button type="button" class="srn-toast-close" onclick="__srn.hideToast()">×</button>'
+            '</div>'
+            f'<div id="srn-list">{cards_html}</div>'
+            '<button type="button" id="srn-load-more" class="srn-load-more" onclick="__srn.loadMore()"></button>'
+            f'<div class="srn-empty" id="srn-empty" data-orig-title="{_esc(empty_title)}" data-orig-sub="{_esc(empty_sub)}"{empty_style}>'
+            f'<div class="srn-empty-title" id="srn-empty-title">{_esc(empty_title)}</div>'
+            f'<div class="srn-empty-sub" id="srn-empty-sub">{_esc(empty_sub)}</div>'
+            '</div>'
+        )
+
+        # 用加载失败占位图触发 onerror 初始化或重置状态（解决 SPA 路由切换后状态残留）
         boot_block = {
             "component": "div",
             "html": (
                 '<img src="srn-boot.png" alt="" style="display:none" '
-                f'onerror="window.__srn||(window.__srn={_escape_attr(_PAGE_JS)})">'
+                f'onerror="if(window.__srn){{window.__srn.init()}}else{{window.__srn={_escape_attr(_PAGE_JS)}}}">'
             ),
         }
 
@@ -1203,275 +1700,265 @@ class SubscribeRuleNotifier(_PluginBase):
                         "component": "VCol",
                         "props": {"cols": 12, "class": "pa-0"},
                         "content": [
+                            *warn_block,
                             boot_block,
-                            {
-                                "component": "VCard",
-                                "props": {"variant": "tonal", "rounded": "lg", "class": "mb-4"},
-                                "content": [
-                                    {
-                                        "component": "VCardText",
-                                        "props": {"class": "pa-3"},
-                                        "content": [
-                                            {
-                                                "component": "VRow",
-                                                "props": {"no-gutters": True, "align": "center"},
-                                                "content": [
-                                                    {
-                                                        "component": "VCol",
-                                                        "props": {"cols": 4, "md": 2},
-                                                        "content": [
-                                                            {"component": "div",
-                                                             "props": {"class": "text-medium-emphasis",
-                                                                       "style": {"fontSize": "12px"}},
-                                                             "text": "通知总数"},
-                                                            {"component": "div",
-                                                             "props": {"id": "srn-stat-total",
-                                                                       "style": {"fontSize": "20px",
-                                                                                 "fontWeight": "500"}},
-                                                             "text": str(total)},
-                                                        ],
-                                                    },
-                                                    {
-                                                        "component": "VCol",
-                                                        "props": {"cols": 4, "md": 2},
-                                                        "content": [
-                                                            {"component": "div",
-                                                             "props": {"class": "text-medium-emphasis",
-                                                                       "style": {"fontSize": "12px"}},
-                                                             "text": "发送成功"},
-                                                            {"component": "div",
-                                                             "props": {"id": "srn-stat-success",
-                                                                       "style": {"fontSize": "20px",
-                                                                                 "fontWeight": "500"}},
-                                                             "text": str(success)},
-                                                        ],
-                                                    },
-                                                    {
-                                                        "component": "VCol",
-                                                        "props": {"cols": 4, "md": 3},
-                                                        "content": [
-                                                            {"component": "div",
-                                                             "props": {"class": "text-medium-emphasis",
-                                                                       "style": {"fontSize": "12px"}},
-                                                             "text": "最近推送"},
-                                                            {"component": "div",
-                                                             "props": {"id": "srn-stat-latest",
-                                                                       "style": {"fontSize": "14px",
-                                                                                 "fontWeight": "500"}},
-                                                             "text": latest},
-                                                        ],
-                                                    },
-                                                    {
-                                                        "component": "VCol",
-                                                        "props": {"cols": 12, "md": 5,
-                                                                  "class": "d-flex flex-wrap align-center "
-                                                                           "justify-md-end mt-3 mt-md-0"},
-                                                        "content": [
-                                                            {"component": "div",
-                                                             "props": {"class": "text-medium-emphasis",
-                                                                       "style": {"fontSize": "12px"}},
-                                                             "text": "保存天数可在插件设置中修改"},
-                                                        ],
-                                                    },
-                                                ],
-                                            }
-                                        ],
-                                    },
-                                ],
-                            },
-                            *toolbar_blocks,
-                            *rows,
+                            {"component": "div", "html": page_html},
                         ],
-                    },
+                    }
                 ],
             }
         ]
 
     def get_form(self) -> Tuple[List[dict], Dict[str, Any]]:
+        selected = self._normalize_channels(self._channels)
+        missing_webhook = "wecom_bot" in selected and not self._wecom_webhook
+        warn_rows: List[Dict[str, Any]] = []
+        if missing_webhook:
+            warn_rows.append({
+                "component": "VAlert",
+                "props": {
+                    "type": "warning",
+                    "variant": "tonal",
+                    "density": "compact",
+                    "class": "mb-3",
+                    "text": "当前已勾选「企微群机器人（Webhook）」，但尚未填写 Webhook 地址，该渠道会被跳过。",
+                },
+            })
+
         return [
             {
                 "component": "VForm",
                 "content": [
+                    *warn_rows,
                     {
-                        "component": "VRow",
+                        "component": "VCard",
+                        "props": {"variant": "tonal", "rounded": "lg", "class": "mb-3"},
                         "content": [
                             {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 4},
+                                "component": "VCardText",
+                                "props": {"class": "pa-4"},
                                 "content": [
                                     {
-                                        "component": "VSwitch",
-                                        "props": {"model": "enabled", "label": "启用插件"},
-                                    }
-                                ],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 8},
-                                "content": [
+                                        "component": "div",
+                                        "props": {"class": "text-subtitle-2 mb-3 font-weight-bold"},
+                                        "text": "基础开关与通知渠道",
+                                    },
                                     {
-                                        "component": "VSwitch",
-                                        "props": {
-                                            "model": "only_when_none_passed",
-                                            "label": "仅全部未通过时提醒",
-                                            "hint": "本轮有资源成功通过规则并进入下载时不提醒",
-                                            "persistent-hint": True,
-                                        },
-                                    }
-                                ],
-                            },
-                        ],
-                    },
-                    {
-                        "component": "VRow",
-                        "content": [
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12},
-                                "content": [
+                                        "component": "VRow",
+                                        "content": [
+                                            {
+                                                "component": "VCol",
+                                                "props": {"cols": 12, "md": 4},
+                                                "content": [
+                                                    {
+                                                        "component": "VSwitch",
+                                                        "props": {"model": "enabled", "label": "启用插件"},
+                                                    }
+                                                ],
+                                            },
+                                            {
+                                                "component": "VCol",
+                                                "props": {"cols": 12, "md": 8},
+                                                "content": [
+                                                    {
+                                                        "component": "VSelect",
+                                                        "props": {
+                                                            "multiple": True,
+                                                            "chips": True,
+                                                            "model": "channels",
+                                                            "label": "通知渠道（可多选）",
+                                                            "hint": "勾选「所有已启用渠道」时会替代 QQ 与企业微信应用；「企微群机器人」不包含在内，需单独勾选并填写下方地址",
+                                                            "persistent-hint": True,
+                                                            "items": [
+                                                                {"title": "QQ", "value": "qq"},
+                                                                {"title": "企业微信应用", "value": "wechat"},
+                                                                {"title": "企微群机器人（Webhook）", "value": "wecom_bot"},
+                                                                {"title": "MP 通知中心", "value": "web"},
+                                                                {"title": "所有已启用渠道", "value": "all"},
+                                                            ],
+                                                        },
+                                                    }
+                                                ],
+                                            },
+                                        ],
+                                    },
                                     {
-                                        "component": "VSelect",
-                                        "props": {
-                                            "multiple": True,
-                                            "chips": True,
-                                            "model": "channels",
-                                            "label": "通知渠道（可多选）",
-                                            "hint": "QQ、企业微信应用、企微群机器人、MP 通知中心；"
-                                                    "「企微群机器人」需要在下方填写 Webhook 地址",
-                                            "persistent-hint": True,
-                                            "items": [
-                                                {"title": "QQ", "value": "qq"},
-                                                {"title": "企业微信应用", "value": "wechat"},
-                                                {"title": "企微群机器人（Webhook）", "value": "wecom_bot"},
-                                                {"title": "MP 通知中心", "value": "web"},
-                                                {"title": "所有已启用渠道", "value": "all"},
-                                            ],
-                                        },
-                                    }
+                                        "component": "VRow",
+                                        "content": [
+                                            {
+                                                "component": "VCol",
+                                                "props": {"cols": 12},
+                                                "content": [
+                                                    {
+                                                        "component": "VTextField",
+                                                        "props": {
+                                                            "model": "wecom_webhook",
+                                                            "label": "企微群机器人 Webhook 地址",
+                                                            "placeholder": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxxxxxxx",
+                                                            "clearable": True,
+                                                            "prepend-inner-icon": "mdi-link-variant",
+                                                            "hint": "企业微信群 → 右上角设置 → 群机器人 → 添加机器人 → 复制 Webhook 地址（不校验出口 IP，动态公网 IP 可直接用）",
+                                                            "persistent-hint": True,
+                                                        },
+                                                    }
+                                                ],
+                                            }
+                                        ],
+                                    },
                                 ],
                             }
                         ],
                     },
                     {
-                        "component": "VRow",
+                        "component": "VCard",
+                        "props": {"variant": "tonal", "rounded": "lg", "class": "mb-3"},
                         "content": [
                             {
-                                "component": "VCol",
-                                "props": {"cols": 12},
+                                "component": "VCardText",
+                                "props": {"class": "pa-4"},
                                 "content": [
                                     {
-                                        "component": "VTextField",
-                                        "props": {
-                                            "model": "wecom_webhook",
-                                            "label": "企微群机器人 Webhook 地址",
-                                            "placeholder": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxxxxxxx",
-                                            "clearable": True,
-                                            "prepend-inner-icon": "mdi-link-variant",
-                                            "hint": "企业微信群 → 右上角设置 → 群机器人 → 添加机器人 → 复制 Webhook 地址。"
-                                                    "群机器人不校验出口 IP，动态公网 IP 也能直接推送；"
-                                                    "该渠道不包含在「所有已启用渠道」里，需要单独勾选",
-                                            "persistent-hint": True,
-                                        },
-                                    }
+                                        "component": "div",
+                                        "props": {"class": "text-subtitle-2 mb-3 font-weight-bold"},
+                                        "text": "拦截与提醒规则",
+                                    },
+                                    {
+                                        "component": "VRow",
+                                        "content": [
+                                            {
+                                                "component": "VCol",
+                                                "props": {"cols": 12, "md": 5},
+                                                "content": [
+                                                    {
+                                                        "component": "VSwitch",
+                                                        "props": {
+                                                            "model": "only_when_none_passed",
+                                                            "label": "仅全部未通过时提醒",
+                                                            "hint": "本轮有资源成功通过规则并进入下载时不提醒",
+                                                            "persistent-hint": True,
+                                                        },
+                                                    }
+                                                ],
+                                            },
+                                            {
+                                                "component": "VCol",
+                                                "props": {"cols": 12, "md": 7},
+                                                "content": [
+                                                    {
+                                                        "component": "VSelect",
+                                                        "props": {
+                                                            "multiple": True,
+                                                            "chips": True,
+                                                            "clearable": True,
+                                                            "model": "notify_scope",
+                                                            "label": "提醒的拦截原因",
+                                                            "hint": "「洗版/升级范围」默认关闭，避免洗版订阅因优先级未达标反复提醒",
+                                                            "persistent-hint": True,
+                                                            "items": [
+                                                                {"title": "优先级过滤规则", "value": "rule"},
+                                                                {"title": "订阅筛选条件", "value": "filter"},
+                                                                {"title": "洗版/升级范围", "value": "best_version"},
+                                                            ],
+                                                        },
+                                                    }
+                                                ],
+                                            },
+                                        ],
+                                    },
                                 ],
                             }
                         ],
                     },
                     {
-                        "component": "VRow",
+                        "component": "VCard",
+                        "props": {"variant": "tonal", "rounded": "lg", "class": "mb-3"},
                         "content": [
                             {
-                                "component": "VCol",
-                                "props": {"cols": 12},
+                                "component": "VCardText",
+                                "props": {"class": "pa-4"},
                                 "content": [
                                     {
-                                        "component": "VSelect",
-                                        "props": {
-                                            "multiple": True,
-                                            "chips": True,
-                                            "clearable": True,
-                                            "model": "notify_scope",
-                                            "label": "提醒的拦截原因",
-                                            "items": [
-                                                {"title": "优先级过滤规则", "value": "rule"},
-                                                {"title": "订阅筛选条件", "value": "filter"},
-                                                {"title": "洗版/升级范围", "value": "best_version"},
-                                            ],
-                                        },
-                                    }
+                                        "component": "div",
+                                        "props": {"class": "text-subtitle-2 mb-3 font-weight-bold"},
+                                        "text": "频率与记录管理",
+                                    },
+                                    {
+                                        "component": "VRow",
+                                        "content": [
+                                            {
+                                                "component": "VCol",
+                                                "props": {"cols": 12, "md": 4},
+                                                "content": [
+                                                    {
+                                                        "component": "VTextField",
+                                                        "props": {
+                                                            "model": "dedupe_days",
+                                                            "type": "number",
+                                                            "min": 1,
+                                                            "max": 365,
+                                                            "suffix": "天",
+                                                            "label": "同一资源去重天数",
+                                                            "placeholder": "30",
+                                                            "hint": "范围 1–365 天",
+                                                            "persistent-hint": True,
+                                                        },
+                                                    }
+                                                ],
+                                            },
+                                            {
+                                                "component": "VCol",
+                                                "props": {"cols": 12, "md": 4},
+                                                "content": [
+                                                    {
+                                                        "component": "VTextField",
+                                                        "props": {
+                                                            "model": "max_items",
+                                                            "type": "number",
+                                                            "min": 1,
+                                                            "max": 50,
+                                                            "suffix": "条",
+                                                            "label": "单条通知最多列出资源数",
+                                                            "placeholder": "10",
+                                                            "hint": "范围 1–50 条",
+                                                            "persistent-hint": True,
+                                                        },
+                                                    }
+                                                ],
+                                            },
+                                            {
+                                                "component": "VCol",
+                                                "props": {"cols": 12, "md": 4},
+                                                "content": [
+                                                    {
+                                                        "component": "VTextField",
+                                                        "props": {
+                                                            "model": "history_days",
+                                                            "type": "number",
+                                                            "min": 1,
+                                                            "max": 365,
+                                                            "suffix": "天",
+                                                            "label": "详情页记录保存天数",
+                                                            "placeholder": "30",
+                                                            "hint": "超期自动清理（范围 1–365 天）",
+                                                            "persistent-hint": True,
+                                                        },
+                                                    }
+                                                ],
+                                            },
+                                        ],
+                                    },
                                 ],
                             }
                         ],
                     },
                     {
-                        "component": "VRow",
-                        "content": [
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 4},
-                                "content": [
-                                    {
-                                        "component": "VTextField",
-                                        "props": {
-                                            "model": "dedupe_days",
-                                            "label": "同一资源去重天数",
-                                            "placeholder": "30",
-                                        },
-                                    }
-                                ],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 4},
-                                "content": [
-                                    {
-                                        "component": "VTextField",
-                                        "props": {
-                                            "model": "max_items",
-                                            "label": "单条通知最多列出资源数",
-                                            "placeholder": "10",
-                                        },
-                                    }
-                                ],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 4},
-                                "content": [
-                                    {
-                                        "component": "VTextField",
-                                        "props": {
-                                            "model": "history_days",
-                                            "label": "详情页记录保存天数",
-                                            "placeholder": "30",
-                                            "hint": "超过保存天数的推送记录会自动清理",
-                                            "persistent-hint": True,
-                                        },
-                                    }
-                                ],
-                            },
-                        ],
-                    },
-                    {
-                        "component": "VRow",
-                        "content": [
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12},
-                                "content": [
-                                    {
-                                        "component": "VAlert",
-                                        "props": {
-                                            "type": "info",
-                                            "variant": "tonal",
-                                            "text": "插件只在订阅自动搜索时判断：匹配到订阅资源、但被过滤规则或订阅筛选条件拦截，"
-                                                    "且本轮没有任何资源通过时，发送一条提醒。同一订阅的同一条资源在去重天数内只提醒一次。"
-                                                    "「洗版/升级范围」默认关闭，避免洗版订阅因优先级未达标的正常拦截反复提醒。",
-                                        },
-                                    }
-                                ],
-                            }
-                        ],
+                        "component": "VAlert",
+                        "props": {
+                            "type": "info",
+                            "variant": "tonal",
+                            "density": "compact",
+                            "text": "仅在订阅自动搜索时判断拦截；同一订阅的多次拦截在详情页合并为一张卡片并更新明细，勾选删除会同步回收对应资源的去重缓存。",
+                        },
                     },
                 ],
             }
