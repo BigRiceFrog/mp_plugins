@@ -38,8 +38,6 @@ PLAY_PROGRESS = {"playback.progress", "PlaybackProgress", "playback.pause", "pla
 MARK_PLAYED = {"item.markplayed", "media.scrobble"}
 # 档案记录结构版本：v1 无 status/rating，v2 起统一记录状态与评分
 DATA_VERSION = 2
-# 档案列表接口单页上限，避免前端一次拉全量
-MAX_PAGE_SIZE = 100
 
 
 class DouBanWatchLog(_PluginBase):
@@ -50,7 +48,7 @@ class DouBanWatchLog(_PluginBase):
     # 插件图标
     plugin_icon = "douban.png"
     # 插件版本
-    plugin_version = "1.1.7"
+    plugin_version = "1.1.8"
     # 插件作者
     plugin_author = "BigRiceFrog"
     # 作者主页
@@ -143,6 +141,9 @@ class DouBanWatchLog(_PluginBase):
         - 电影：起播即记「在看」，达到阈值或标记已播放记「看过」
         - 已经「看过」的条目继续观看（二刷三刷）不再降级为「在看」
         """
+        if not self._enable:
+            return
+
         event_info: WebhookEventInfo = event.event_data
         if not event_info:
             return
@@ -511,43 +512,51 @@ class DouBanWatchLog(_PluginBase):
 
         if subject_id:
             logger.info(f"查询：{title} => 匹配豆瓣：{subject_name} https://movie.douban.com/subject/{subject_id}/")
-            previous = processed_items.get(title) or {}
+            with lock:
+                previous = (self.get_data('data') or {}).get(title) or processed_items.get(title) or {}
             # 已打好分的条目再次触发（多为重刷或继续看）时保留原评分，避免被覆盖成空
             rating = int(previous.get("rating") or 0)
             ret = douban_helper.set_watching_status(
                 subject_id=subject_id, status=status, private=self._private, rating=rating or None
             )
             if ret:
-                processed_items[title] = {
-                    "subject_id": subject_id,
-                    "subject_name": subject_name,
-                    "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                    "poster_path": poster_path or previous.get("poster_path") or "",
-                    "type": "电视剧" if mediaType == "TV" else "电影",
-                    "status": status,
-                    "rating": rating,
-                    "rated_at": previous.get("rated_at"),
-                }
-
-                if title in self._wait_process:
-                    del self._wait_process[title]
-
-                self.save_data('data', processed_items)
-                self.save_data('wait', self._wait_process)
+                with lock:
+                    current_data = self.get_data('data') or {}
+                    latest_prev = current_data.get(title) or previous
+                    latest_rating = int(latest_prev.get("rating") or 0)
+                    current_data[title] = {
+                        "subject_id": subject_id,
+                        "subject_name": subject_name,
+                        "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                        "poster_path": poster_path or latest_prev.get("poster_path") or "",
+                        "type": "电视剧" if mediaType == "TV" else "电影",
+                        "status": status,
+                        "rating": latest_rating,
+                        "rated_at": latest_prev.get("rated_at"),
+                    }
+                    processed_items[title] = current_data[title]
+                    wait_process = self.get_data('wait') or {}
+                    wait_process.pop(title, None)
+                    self._wait_process = wait_process
+                    self.save_data('data', current_data)
+                    self.save_data('wait', wait_process)
                 logger.info(f"{title} 同步到档案成功")
                 return True
             else:
                 logger.error(f"{title} 同步到档案失败")
-                if title not in self._wait_process:
-                    self._wait_process[title] = {
-                        "subject_id": subject_id,
-                        "subject_name": subject_name,
-                        "status": status,
-                        "poster_path": poster_path,
-                        "type": mediaType
-                    }
-                    self.save_data('wait', self._wait_process)
-                    logger.error(f"{title} 添加到待同步列表")
+                with lock:
+                    wait_process = self.get_data('wait') or {}
+                    if title not in wait_process:
+                        wait_process[title] = {
+                            "subject_id": subject_id,
+                            "subject_name": subject_name,
+                            "status": status,
+                            "poster_path": poster_path,
+                            "type": mediaType
+                        }
+                        self._wait_process = wait_process
+                        self.save_data('wait', wait_process)
+                        logger.error(f"{title} 添加到待同步列表")
         else:
             logger.warn(f"获取 {title} subject_id 失败，本条目不存在于豆瓣，或请检查cookie")
 
@@ -733,149 +742,6 @@ class DouBanWatchLog(_PluginBase):
                     and not getattr(media, "overview", None)
                     and not getattr(media, "poster_path", None)
                     and episode_count <= 1)
-
-    def _resolve_tv_season(self, title: str, meta: MetaInfo, direct_media,
-                           expected_year: str, preferred=None):
-        candidates = self._wishlist_candidates(title, direct_media, MediaType.TV, expected_year)
-        if not candidates:
-            raise ValueError("TMDB 映射或目标季无法唯一确认，等待重试")
-        explicit = self._season_number_from_title(title)
-        has_solid = any(not self._is_shell(candidate[0]) for candidate in candidates)
-        for media, kind, parent_name in candidates:
-            if has_solid and self._is_shell(media):
-                continue
-            seasons = {int(k) for k in (getattr(media, "seasons", {}) or {}).keys()
-                       if str(k).isdigit() and int(k) > 0}
-            season = None
-            if preferred is not None and int(preferred) in seasons:
-                season = int(preferred)
-            if season is None and explicit is not None and explicit in seasons:
-                season = explicit
-            if season is None:
-                parent_hint = parent_name or (getattr(media, "title", "") if kind == "direct" else "")
-                season = self._match_season_by_chapter(
-                    media, self._chapter_keyword(title, parent_hint), preferred)
-            if season is not None:
-                meta.begin_season = season
-                return media
-        for media, kind, parent_name in candidates:
-            season = self._year_season(media, expected_year, preferred)
-            if season is not None:
-                meta.begin_season = season
-                return media
-        raise ValueError("TMDB 映射或目标季无法唯一确认，等待重试")
-
-    def _select_wishlist_season(self, media, expected_year: str, preferred=None):
-        seasons = {int(key): episodes for key, episodes in (media.seasons or {}).items()
-                   if str(key).isdigit() and int(key) > 0 and episodes}
-        if not seasons:
-            raise ValueError("TMDB 缺少可订阅的季集信息")
-        preferred = int(preferred) if preferred is not None else None
-        if preferred is not None and preferred not in seasons:
-            raise ValueError(f"TMDB 不含第 {preferred} 季")
-        years = {int(key): str(value)[:4] for key, value in
-                 (getattr(media, "season_years", None) or {}).items() if str(key).isdigit()}
-        for info in getattr(media, "season_info", None) or []:
-            number = self._field(info, "season_number")
-            air_date = self._field(info, "air_date")
-            if number is not None and air_date:
-                years[int(number)] = str(air_date)[:4]
-        if expected_year and any(number not in years for number in seasons):
-            raw = self._media_chain.tmdb_info(
-                tmdbid=int(self._field(media, "media_id", "tmdb_id")), mtype=MediaType.TV,
-            ) or {}
-            for info in raw.get("seasons") or []:
-                if info.get("season_number") is not None and info.get("air_date"):
-                    years[int(info["season_number"])] = str(info["air_date"])[:4]
-        candidates = [number for number in seasons
-                      if (preferred is None or number == preferred)
-                      and (not expected_year or years.get(number) == expected_year)]
-        if len(candidates) != 1:
-            raise ValueError("豆瓣年份、TMDB 季号和集数未能唯一匹配")
-        return candidates[0]
-
-    def _resolve_wishlist_parent(self, title: str, meta: MetaInfo, mtype, expected_year: str = ""):
-        """搜索唯一精确同名母剧，并核对续季的年份和集数。"""
-        if not re.fullmatch(r"(?:19|20)\d{2}", expected_year):
-            return None
-        season_number = self._season_number_from_title(title)
-        if season_number is not None and not 2 <= season_number <= 20:
-            return None
-        roots = []
-        if season_number:
-            root = re.sub(r"^第[0-9一二三四五六七八九十]+(?:个|季)\s*", "", title).strip()
-            root = re.sub(r"(?:第[0-9一二三四五六七八九十]+季|[Ss]?\s*[0-9]{1,2})$", "", root).strip()
-            roots.append(root)
-        if "之" in title:
-            roots.append(title.split("之", 1)[0].strip())
-        roots = list(dict.fromkeys(root for root in roots if root and root != title))
-        matches = {}
-        for root in roots:
-            parent_meta = MetaInfo(root)
-            parent_meta.type = mtype
-            candidates = self._media_chain.search_medias(meta=parent_meta, media_source=MediaSource.TMDB)
-            parent_ids = set()
-            compact_root = "".join(character for character in root.casefold() if character.isalnum())
-            for candidate in candidates or []:
-                if self._field(candidate, "type") != MediaType.TV:
-                    continue
-                names = [self._field(candidate, field) for field in
-                         ("title", "original_title", "original_name", "en_title")]
-                names.extend(self._field(candidate, "names") or [])
-                normalized = {"".join(character for character in str(name).casefold() if character.isalnum())
-                              for name in names if name}
-                candidate_id = self._field(candidate, "media_id", "tmdb_id", "id")
-                if compact_root in normalized and candidate_id:
-                    parent_ids.add(str(candidate_id))
-            if len(parent_ids) != 1:
-                continue
-            parent_id = parent_ids.pop()
-            parent = self._recognize_media(parent_meta, parent_id)
-            if not parent:
-                continue
-            try:
-                selected = self._select_wishlist_season(parent, expected_year, season_number)
-            except ValueError:
-                continue
-            matches[(parent_id, selected)] = parent
-        if len(matches) == 1:
-            (parent_id, season), parent = next(iter(matches.items()))
-            meta.begin_season = season
-            logger.info(f"续季映射校验成功：{title} => TMDB {parent_id} S{season:02d}")
-            return parent
-        return None
-
-    def _resolve_wishlist_media(self, douban_id: str, title: str):
-        """统一解析想看条目：篇章名优先定位 TMDB 季，年份兜底，母剧回退；无法确定则抛错。"""
-        info = self._media_chain.douban_info(doubanid=douban_id)
-        if not info or info.get("type") not in ("movie", "tv"):
-            raise ValueError("未能读取豆瓣条目的电影/电视剧类型")
-        meta = MetaInfo(title=title)
-        meta.type = MediaType.MOVIE if info["type"] == "movie" else MediaType.TV
-        year_match = re.search(r"(?:19|20)\d{2}", str(
-            info.get("year") or info.get("release_date") or info.get("first_air_date") or ""))
-        year = year_match.group(0) if year_match else ""
-        mapped = self._media_chain.convert_media_identity(
-            target_source=MediaSource.TMDB, media_source=MediaSource.Douban,
-            media_id=str(douban_id), mtype=meta.type,
-        ) or {}
-        tmdb_id = self._field(mapped, "id", "media_id", "tmdb_id")
-        preferred = mapped.get("season")
-        if preferred is not None:
-            try:
-                preferred = int(preferred)
-            except (TypeError, ValueError):
-                preferred = None
-        media = self._recognize_media(meta, tmdb_id) if tmdb_id else None
-        if media and media.type != meta.type:
-            raise ValueError("豆瓣与 TMDB 媒体类型不一致")
-        if meta.type == MediaType.TV:
-            media = self._resolve_tv_season(title, meta, media, year, preferred)
-        if not media:
-            raise ValueError("豆瓣 ID 未能转换为 TMDB 媒体身份")
-        meta.media_source = MediaSource.TMDB
-        meta.media_id = str(self._field(media, "media_id", "tmdb_id"))
-        return meta, media
 
     def _wishlist_subscribe_plans(self, douban_id: str, title: str):
         """
@@ -1208,53 +1074,77 @@ class DouBanWatchLog(_PluginBase):
         }
         mobile = self.is_mobile(kwargs.get('user_agent'))
         attrs = {"refresh": 600, "border": False}
-        elements = [
-            {
-                'component': 'VRow',
-                'props': {
-                },
-                'content': [
-                    {
-                        'component': 'VTimeline',
-                        'props': {
-                            'dot-color': '#AF85FD',
-                            'direction': "vertical",
-                            'style': 'padding: 1rem 1rem 1rem 1rem',
-                            'hide-opposite': True,
-                            'side': 'end',
-                            'align': 'start'
-                        },
-                        "content": self.get_line_item(mobile=mobile)
-                    }
-                ]
-            }
-        ]
+        items = self.get_line_item(mobile=mobile)
+        if not items:
+            elements = [
+                {
+                    'component': 'div',
+                    'props': {
+                        'class': 'text-medium-emphasis text-body-2 text-center pa-6'
+                    },
+                    'text': '暂无观影记录'
+                }
+            ]
+        else:
+            elements = [
+                {
+                    'component': 'VRow',
+                    'props': {},
+                    'content': [
+                        {
+                            'component': 'VTimeline',
+                            'props': {
+                                'dot-color': '#AF85FD',
+                                'direction': "vertical",
+                                'style': 'padding: 1rem',
+                                'hide-opposite': True,
+                                'side': 'end',
+                                'align': 'start'
+                            },
+                            "content": items
+                        }
+                    ]
+                }
+            ]
 
         return cols, attrs, elements
 
     def get_line_item(self, mobile: bool = False):
-        """
-        processed_items[f"{title}"] = {
-                        "subject_id": subject_id,
-                        "subject_name": subject_name,
-                        "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                    }
-        """
         data: Dict = self.get_data('data') or {}
         content = []
 
-        # 按月分组
-        last_month = None
+        # 按 (年, 月) 分组，避免跨年同月合并
+        last_month_key = None
         current_month_item = None
-        # 限制显示月数
-        limit_month = self._mobile_month if mobile else self._pc_month
-        limit_month -= 1
+        month_stats = {"collect": 0, "do": 0}
+        now_year = datetime.now().year
+        # 限制显示月数（最少 2 个月）
+        limit_month = max(2, int((self._mobile_month if mobile else self._pc_month) or (2 if mobile else 3)))
         # 限制每月最多显示数
-        limit_num = self._mobile_num if mobile else self._pc_num
+        limit_num = max(1, int((self._mobile_num if mobile else self._pc_num) or (15 if mobile else 50)))
+
+        def finalize_month():
+            if not current_month_item:
+                return
+            total_in_month = month_stats["collect"] + month_stats["do"]
+            if month_stats["do"] and month_stats["collect"]:
+                summary = f"看过 {month_stats['collect']} · 在看 {month_stats['do']}"
+            elif month_stats["do"]:
+                summary = f"在看 {month_stats['do']} 部"
+            else:
+                summary = f"看过 {total_in_month} 部"
+            current_month_item["content"][0]["content"][0]["html"] += (
+                f"<span class='text-sm font-normal text-medium-emphasis ml-2'>{summary}</span>"
+            )
+            current_month_item["content"][0]["content"][1]["content"] = \
+                current_month_item["content"][0]["content"][1]["content"][:limit_num]
+            content.append(current_month_item)
 
         # 将字典按照 timestamp 排序（历史记录可能缺少时间字段，用空串兜底）
-        sorted_data = sorted(data.items(),
-                             key=lambda item: str(item[1].get('timestamp') or item[1].get('rated_at') or ""))
+        sorted_data = sorted(
+            data.items(),
+            key=lambda item: str(item[1].get('timestamp') or item[1].get('rated_at') or "")
+        )
 
         for key, val in sorted_data[::-1]:
             if not isinstance(val, dict):
@@ -1263,34 +1153,41 @@ class DouBanWatchLog(_PluginBase):
             time_object = self._parse_dt(val.get('timestamp')) or self._parse_dt(val.get('rated_at'))
             if not time_object:
                 continue
+            subject_id = val.get('subject_id')
+            if not subject_id:
+                continue
             if not val.get('poster_path', ''):
-                meta = MetaInfo(val.get("subject_name"))
+                meta = MetaInfo(val.get("subject_name") or key)
                 meta.type = MediaType("电视剧" if not val.get("type", '') else val.get("type"))
                 # 识别媒体信息
-                mediainfo: MediaInfo = MediaChain().recognize_media(meta=meta, mtype=meta.type,
-                                                                    cache=True)
-                if mediainfo:
+                mediainfo: MediaInfo = MediaChain().recognize_media(meta=meta, mtype=meta.type, cache=True)
+                if mediainfo and mediainfo.poster_path:
                     poster_path = mediainfo.poster_path
                 else:
                     continue
             else:
                 poster_path = val.get('poster_path')
 
-            if time_object.month != last_month or last_month is None:
-                if limit_month < 1:
-                    break
-                if last_month:
-                    num_movies = len(current_month_item["content"][0]["content"][1]["content"])
-                    current_month_item["content"][0]["content"][0][
-                        "html"] += f"<span class='text-sm font-normal'>看过{num_movies}部</span>"
-                    # 截取limit_num
-                    current_month_item["content"][0]["content"][1]["content"] = \
-                        current_month_item["content"][0]["content"][1]["content"][:limit_num]
-                    content.append(current_month_item)
-                    limit_month -= 1
+            poster_url = self._poster_url(poster_path)
+            if not poster_url:
+                continue
+            if "/w300/" in poster_url:
+                poster_url = poster_url.replace("/w300/", "/w200/")
 
-                # 新的一月
-                # 初始化 current_month_item 模板
+            month_key = (time_object.year, time_object.month)
+            if month_key != last_month_key:
+                if last_month_key is not None:
+                    finalize_month()
+                    limit_month -= 1
+                if limit_month <= 0:
+                    current_month_item = None
+                    break
+
+                month_label = (
+                    f"{time_object.month}月"
+                    if time_object.year == now_year
+                    else f"{time_object.year}年{time_object.month}月"
+                )
                 current_month_item = {
                     "component": "VTimelineItem",
                     "props": {
@@ -1300,21 +1197,21 @@ class DouBanWatchLog(_PluginBase):
                         {
                             "component": "VCol",
                             'props': {
-                                'style': 'padding: 0rem 0rem 0rem 0rem'
+                                'style': 'padding: 0'
                             },
                             'content': [
                                 {
                                     'component': 'h1',
                                     'props': {
-                                        'style': 'padding:0rem 0rem 1rem 0rem;font-weight: bold;',
+                                        'style': 'padding: 0 0 0.75rem 0; font-weight: bold;',
                                         'class': 'text-base'
                                     },
-                                    'html': f"{time_object.month}月 ",
+                                    'html': month_label,
                                 },
                                 {
                                     'component': 'VRow',
                                     'props': {
-                                        'style': 'padding: 0rem 0rem 0rem 0rem'
+                                        'style': 'padding: 0; margin: 0; gap: 6px;'
                                     },
                                     'content': []
                                 }
@@ -1322,31 +1219,48 @@ class DouBanWatchLog(_PluginBase):
                         }
                     ]
                 }
-                last_month = time_object.month
-            if not poster_path or (poster_path.count('original') < 1):
-                continue
+                month_stats = {"collect": 0, "do": 0}
+                last_month_key = month_key
+
+            status = val.get("status") or ("collect" if val.get("rating") else "do")
+            month_stats["collect" if status == "collect" else "do"] += 1
+            subject_name = val.get("subject_name") or key
+            status_label = "看过" if status == "collect" else "在看"
+            href = (
+                f"https://www.douban.com/doubanapp/dispatch?uri=/movie/{subject_id}?from=mdouban&open=app"
+                if mobile
+                else f"https://movie.douban.com/subject/{subject_id}/"
+            )
+            poster_w = "48px" if mobile else "66px"
+            poster_h = "72px" if mobile else "99px"
+
             current_month_item["content"][0]["content"][1]["content"].append({
                 "component": "a",
                 'props': {
-                    'href': 'https://www.douban.com/doubanapp/dispatch?uri=/movie/' + val.get(
-                        'subject_id') + '?from=mdouban&open=app',
+                    'href': href,
                     'target': '_blank',
-                    # 图片卡片间的间距 上 右 下 左
-                    # 'style': 'padding: 1rem 0.5rem 1rem 0.5rem'
-                    'style': 'padding: 0.2rem'
+                    'rel': 'noopener noreferrer',
+                    'title': f"{subject_name}（{status_label}）",
+                    'style': 'display: inline-block; text-decoration: none;'
                 },
                 "content": [
                     {
                         "component": "VCard",
                         "props": {
-                            "class": "elevation-4"
+                            "class": "elevation-3",
+                            "style": (
+                                "position: relative; overflow: hidden; border-radius: 6px;"
+                                + (" outline: 2px solid rgba(33, 150, 243, 0.7);" if status != "collect" else "")
+                            )
                         },
                         "content": [
                             {
                                 "component": "VImg",
                                 "props": {
-                                    "src": poster_path.replace("/original/", "/w200/"),
-                                    "style": "width:44px; height: 66px;" if mobile else "width:66px; height: 99px;",
+                                    "src": poster_url,
+                                    "alt": subject_name,
+                                    "cover": True,
+                                    "style": f"width: {poster_w}; height: {poster_h};",
                                     "aspect-ratio": "2/3"
                                 }
                             }
@@ -1355,13 +1269,7 @@ class DouBanWatchLog(_PluginBase):
                 ]
             })
 
-        if current_month_item:
-            num_movies = len(current_month_item["content"][0]["content"][1]["content"])
-            current_month_item["content"][0]["content"][0][
-                "html"] += f"<span class='text-sm font-normal'>看过{num_movies}部</span>"
-            current_month_item["content"][0]["content"][1]["content"] = \
-                current_month_item["content"][0]["content"][1]["content"][:limit_num]
-            content.append(current_month_item)
+        finalize_month()
         return content
 
     @staticmethod
@@ -1387,7 +1295,9 @@ class DouBanWatchLog(_PluginBase):
         return self._enable
 
     def stop_service(self):
-        pass
+        if self._wishlist_timer:
+            self._wishlist_timer.cancel()
+            self._wishlist_timer = None
 
     def get_service(self) -> List[Dict[str, Any]]:
         if self._enable and self._wishlist_enabled and self._wishlist_users.strip():
@@ -1557,12 +1467,15 @@ class DouBanWatchLog(_PluginBase):
             return schemas.Response(success=False, message=message)
 
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        data[title] = {
-            **value,
-            "rating": rating or 0,
-            "rated_at": now if rating else None,
-        }
-        self.save_data("data", data)
+        with lock:
+            latest_data = self.get_data("data") or {}
+            latest_val = latest_data.get(title) or value
+            latest_data[title] = {
+                **latest_val,
+                "rating": rating or 0,
+                "rated_at": now if rating else None,
+            }
+            self.save_data("data", latest_data)
         logger.info(f"{title} 评分更新为 {rating} 星" if rating else f"{title} 评分已清除")
         return schemas.Response(success=True, data={
             "rating": rating or 0,
@@ -1601,8 +1514,11 @@ class DouBanWatchLog(_PluginBase):
             return schemas.Response(success=False, message=message)
 
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        data[title] = {**value, "status": "collect", "timestamp": now}
-        self.save_data("data", data)
+        with lock:
+            latest_data = self.get_data("data") or {}
+            latest_val = latest_data.get(title) or value
+            latest_data[title] = {**latest_val, "status": "collect", "timestamp": now}
+            self.save_data("data", latest_data)
         logger.info(f"{title} 已手动标记为看过")
         return schemas.Response(success=True, data={"status": "collect", "timestamp": now})
 
