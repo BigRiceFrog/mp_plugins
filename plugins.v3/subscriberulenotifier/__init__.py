@@ -873,7 +873,7 @@ class SubscribeRuleNotifier(_PluginBase):
     # 插件图标
     plugin_icon = "QQ_A.png"
     # 插件版本
-    plugin_version = "1.2.10"
+    plugin_version = "1.2.11"
     # 插件作者
     plugin_author = "BigRiceFrog"
     # 作者主页
@@ -1243,12 +1243,16 @@ class SubscribeRuleNotifier(_PluginBase):
 
     @staticmethod
     def _parse_num_range(raw: Any) -> Optional[Tuple[Optional[float], Optional[float]]]:
-        """解析单值（>=min）或区间（min-max）配置，返回 (min_val, max_val)。"""
+        """解析单值（>=min）、>min、<max 或区间（min-max）配置，返回 (min_val, max_val)。"""
         text = str(raw or "").strip()
         if not text:
             return None
-        parts = [p.strip() for p in text.split("-") if p.strip()]
         try:
+            if text.startswith(">"):
+                return float(text[1:].strip()), None
+            if text.startswith("<"):
+                return 0.0, float(text[1:].strip())
+            parts = [p.strip() for p in text.split("-") if p.strip()]
             if len(parts) == 1:
                 return float(parts[0]), None
             if len(parts) == 2:
@@ -1364,7 +1368,14 @@ class SubscribeRuleNotifier(_PluginBase):
             except (TypeError, ValueError):
                 pass
 
-        # 5. 发布时间（分钟）
+        # 5. FREE/促销系数（downloadvolumefactor）
+        dlv_rule = rule.get("downloadvolumefactor")
+        if dlv_rule is not None and dlv_rule != "":
+            raw_dlv = getattr(torrent, "downloadvolumefactor", None)
+            if raw_dlv is None or str(raw_dlv) != str(dlv_rule):
+                misses.append(f"促销系数{raw_dlv}!={dlv_rule}")
+
+        # 6. 发布时间（分钟）
         pub_range = cls._parse_num_range(rule.get("publish_time"))
         if pub_range is not None:
             age_min = cls._torrent_age_minutes(getattr(torrent, "pubdate", None))
@@ -1415,17 +1426,26 @@ class SubscribeRuleNotifier(_PluginBase):
                 misses = cls._explain_custom_rule_misses(rule, torrent, subscribe=subscribe)
                 if misses:
                     return f"{prefix}（{'；'.join(misses)}）"
-                # 没能精确匹配到子条件时，体积规则仍兜底附带当前大小与限制范围
+                # 未命中常见子条件时，展示实际关键属性值（体积/做种/促销），避免误导并便于排查
+                facts: List[str] = []
                 size_range = str(rule.get("size_range") or "").strip()
                 size_str = cls._fmt_size(getattr(torrent, "size", None))
-                is_size_rule = bool(size_range) or any(
-                    kw in name.lower() for kw in ("体积", "大小", "size", "gb", "mb")
-                )
-                if is_size_rule and size_str:
+                if (size_range or any(kw in name.lower() for kw in ("体积", "大小", "size", "gb", "mb"))) and size_str:
                     if size_range:
-                        range_str = cls._fmt_size_range(size_range)
-                        return f"{prefix}（当前{size_str}，限{range_str}）"
-                    return f"{prefix}（当前{size_str}）"
+                        facts.append(f"体积{size_str}，限{cls._fmt_size_range(size_range)}")
+                    else:
+                        facts.append(f"体积{size_str}")
+                if rule.get("seeders") not in (None, ""):
+                    raw_s = getattr(torrent, "seeders", None)
+                    facts.append(f"做种{raw_s if raw_s not in (None, '') else '无'}(要求≥{rule.get('seeders')})")
+                if rule.get("publish_time") not in (None, ""):
+                    age = cls._torrent_age_minutes(getattr(torrent, "pubdate", None))
+                    if age is not None:
+                        facts.append(f"发布{age:.0f}分")
+                if rule.get("downloadvolumefactor") not in (None, ""):
+                    facts.append(f"促销{getattr(torrent, 'downloadvolumefactor', None)}")
+                if facts:
+                    return f"{prefix}（{'；'.join(facts)}）"
             return prefix
         return tok
 
