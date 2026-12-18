@@ -873,7 +873,7 @@ class SubscribeRuleNotifier(_PluginBase):
     # 插件图标
     plugin_icon = "QQ_A.png"
     # 插件版本
-    plugin_version = "1.2.13"
+    plugin_version = "1.2.14"
     # 插件作者
     plugin_author = "BigRiceFrog"
     # 作者主页
@@ -1126,8 +1126,26 @@ class SubscribeRuleNotifier(_PluginBase):
             logger.warning(f"{self.LOG_TAG}读取规则组配置失败：{error}")
             return [], []
 
-    def _eval_single_rule(self, fm: Any, group: Dict[str, Any], token: str, probe: Any) -> Optional[bool]:
+    def _eval_single_rule(
+        self,
+        fm: Any,
+        group: Dict[str, Any],
+        token: str,
+        probe: Any,
+        custom_rules: Optional[Dict[str, Dict[str, Any]]] = None,
+        subscribe: Any = None,
+    ) -> Optional[bool]:
         """评估单个规则词是否命中（True=命中，False=未命中，None=无法判定）。"""
+        tok = token.strip()
+        neg = tok.startswith("!")
+        core = tok[1:].strip() if neg else tok
+        rule = (custom_rules or {}).get(core.upper())
+        if isinstance(rule, dict):
+            # 自定义规则直接按 MoviePilot FilterModule 同源语义逐项核对，避免 rust_accel 传入 metainfo_options=None 时误报
+            misses = self._explain_custom_rule_misses(rule, probe, subscribe=subscribe)
+            passed = not misses
+            return (not passed) if neg else passed
+
         group_def = dict(group)
         group_def["rule_string"] = token
         # 优先走 FilterModule 同源的 Rust 加速接口
@@ -1458,26 +1476,19 @@ class SubscribeRuleNotifier(_PluginBase):
                 if rule.get("downloadvolumefactor") not in (None, ""):
                     facts.append(f"促销{getattr(torrent, 'downloadvolumefactor', None)}")
                 if facts:
-                    ep_dbg = 1
-                    try:
-                        from app.core.metainfo import MetaInfo
-                        _m = MetaInfo(title=str(getattr(torrent, "title", "") or ""), subtitle=str(getattr(torrent, "description", "") or ""))
-                        ep_dbg = getattr(_m, "total_episode", None)
-                    except Exception as _e:
-                        ep_dbg = f"err:{_e}"
-                    logger.info(
-                        f"【订阅规则拦截提醒】规则未命中详情[{core}]："
-                        f"rule={rule} | size={getattr(torrent, 'size', None)} | "
-                        f"seeders={getattr(torrent, 'seeders', None)} | "
-                        f"pubdate={getattr(torrent, 'pubdate', None)} | "
-                        f"dlv={getattr(torrent, 'downloadvolumefactor', None)} | "
-                        f"ep={ep_dbg} | desc={str(getattr(torrent, 'description', '') or '')[:60]}"
-                    )
                     return f"{prefix}（{'；'.join(facts)}）"
             return prefix
         return tok
 
-    def _eval_rule_expr(self, fm: Any, group: Dict[str, Any], expr: str, torrent: Any) -> Optional[bool]:
+    def _eval_rule_expr(
+        self,
+        fm: Any,
+        group: Dict[str, Any],
+        expr: str,
+        torrent: Any,
+        custom_rules: Optional[Dict[str, Dict[str, Any]]] = None,
+        subscribe: Any = None,
+    ) -> Optional[bool]:
         """评估单条规则表达式（兼容外层括号及 `|` 或运算分支）。"""
         import copy
 
@@ -1519,13 +1530,13 @@ class SubscribeRuleNotifier(_PluginBase):
             parts.append(tail)
 
         if len(parts) > 1:
-            results = [self._eval_single_rule(fm, group, part, copy.copy(torrent)) for part in parts]
+            results = [self._eval_single_rule(fm, group, part, copy.copy(torrent), custom_rules=custom_rules, subscribe=subscribe) for part in parts]
             if any(r is True for r in results):
                 return True
             if all(r is False for r in results):
                 return False
             return None
-        return self._eval_single_rule(fm, group, s, copy.copy(torrent))
+        return self._eval_single_rule(fm, group, s, copy.copy(torrent), custom_rules=custom_rules, subscribe=subscribe)
 
     def _diagnose_rule_rejection(
         self,
@@ -1584,7 +1595,7 @@ class SubscribeRuleNotifier(_PluginBase):
                     tokens = [tok.strip() for tok in tier.split("&") if tok.strip()]
                     missed: List[str] = []
                     for tok in tokens:
-                        ok = self._eval_rule_expr(fm, group, tok, torrent)
+                        ok = self._eval_rule_expr(fm, group, tok, torrent, custom_rules=custom_rules, subscribe=subscribe)
                         if ok is False:
                             missed.append(self._human_rule_token(tok, custom_rules=custom_rules, torrent=torrent, subscribe=subscribe))
                     if missed:
