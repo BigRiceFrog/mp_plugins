@@ -873,7 +873,7 @@ class SubscribeRuleNotifier(_PluginBase):
     # 插件图标
     plugin_icon = "QQ_A.png"
     # 插件版本
-    plugin_version = "1.2.11"
+    plugin_version = "1.2.12"
     # 插件作者
     plugin_author = "BigRiceFrog"
     # 作者主页
@@ -1316,7 +1316,7 @@ class SubscribeRuleNotifier(_PluginBase):
                 if exc.lower() in hay.lower():
                     misses.append(f"命中排除词「{exc[:20]}」")
 
-        # 3. 资源体积（MB）
+        # 3. 资源体积（MB）：对齐 MoviePilot __match_size，统一用 MetaInfo(title, subtitle).total_episode 计算
         size_range = str(rule.get("size_range") or "").strip()
         parsed_size = cls._parse_num_range(size_range)
         raw_size = getattr(torrent, "size", None)
@@ -1326,9 +1326,18 @@ class SubscribeRuleNotifier(_PluginBase):
                 if size_mb > 0:
                     min_mb, max_mb = parsed_size
                     is_tv = cls._normalize_media_type(getattr(subscribe, "type", None)) == "电视剧"
-                    # 剧集按单集平均体积计算，这里仅在能明确判断时才报体积未过，避免合集误报
                     ep_count = 1
-                    if is_tv:
+                    mp_meta_used = False
+                    try:
+                        from app.core.metainfo import MetaInfo
+                        meta = MetaInfo(title=title, subtitle=desc)
+                        te = getattr(meta, "total_episode", None)
+                        if te:
+                            ep_count = max(1, int(te))
+                            mp_meta_used = True
+                    except Exception:
+                        pass
+                    if not mp_meta_used and is_tv:
                         ep_list = getattr(torrent, "episode_list", None)
                         if isinstance(ep_list, (list, tuple)) and len(ep_list) > 0:
                             ep_count = len(ep_list)
@@ -1337,17 +1346,21 @@ class SubscribeRuleNotifier(_PluginBase):
                             if ep_m and int(ep_m.group(2)) >= int(ep_m.group(1)):
                                 ep_count = int(ep_m.group(2)) - int(ep_m.group(1)) + 1
                     eff_mb = size_mb / ep_count if ep_count > 1 else size_mb
+                    orig_str = cls._fmt_size(raw_size)
                     eff_str = cls._fmt_size(eff_mb * (1024 ** 2))
                     range_str = cls._fmt_size_range(size_range)
                     too_small = min_mb is not None and eff_mb < min_mb
                     too_large = max_mb is not None and eff_mb > max_mb and (not is_tv or ep_count > 1)
                     if too_small or too_large:
-                        lbl = "单集" if (is_tv and ep_count > 1) else "体积"
-                        if too_large:
+                        if ep_count > 1 and not is_tv:
+                            misses.append(f"MP按{ep_count}集均摊{eff_str}（原{orig_str}，限{range_str}）")
+                        elif too_large:
+                            lbl = "单集" if (is_tv and ep_count > 1) else "体积"
                             max_str = cls._fmt_size(max_mb * (1024 ** 2))
                             misses.append(f"{lbl}{eff_str}>{max_str}")
                         else:
-                            misses.append(f"{lbl}{eff_str}，限{range_str}")
+                            lbl = f"单集{eff_str}（{ep_count}集均摊）" if (is_tv and ep_count > 1) else f"体积{eff_str}"
+                            misses.append(f"{lbl}，限{range_str}")
             except (TypeError, ValueError):
                 pass
 
