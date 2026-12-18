@@ -873,7 +873,7 @@ class SubscribeRuleNotifier(_PluginBase):
     # 插件图标
     plugin_icon = "QQ_A.png"
     # 插件版本
-    plugin_version = "1.2.8"
+    plugin_version = "1.2.9"
     # 插件作者
     plugin_author = "BigRiceFrog"
     # 作者主页
@@ -1213,6 +1213,34 @@ class SubscribeRuleNotifier(_PluginBase):
             return f"{num / (1024 ** 2):.0f}MB"
         return f"{num / 1024:.0f}KB"
 
+    @staticmethod
+    def _fmt_size_range(size_range: str) -> str:
+        """MoviePilot 自定义规则 size_range 单位为 MB（如 '5000-30720'），无单位时换算为 GB/MB 展示。"""
+        raw = str(size_range or "").strip()
+        if not raw:
+            return ""
+        if any(u in raw.upper() for u in ("G", "M", "K")):
+            return raw
+
+        def _mb_to_str(val_str: str) -> str:
+            val = float(val_str)
+            if val >= 1024:
+                gb = val / 1024.0
+                return f"{gb:.1f}".rstrip("0").rstrip(".") + "GB"
+            return f"{val:.0f}MB"
+
+        parts = [p.strip() for p in raw.split("-") if p.strip()]
+        if not parts:
+            return raw
+        try:
+            if len(parts) == 2:
+                return f"{_mb_to_str(parts[0])}-{_mb_to_str(parts[1])}"
+            if len(parts) == 1:
+                return _mb_to_str(parts[0])
+        except (TypeError, ValueError):
+            pass
+        return f"{raw}MB"
+
     @classmethod
     def _human_rule_token(
         cls,
@@ -1253,8 +1281,8 @@ class SubscribeRuleNotifier(_PluginBase):
             )
             if is_size_rule and size_str:
                 if size_range:
-                    unit = "" if any(u in size_range.upper() for u in ("G", "M", "K")) else "GB"
-                    return f"{prefix}（当前{size_str}，限{size_range}{unit}）"
+                    range_str = cls._fmt_size_range(size_range)
+                    return f"{prefix}（当前{size_str}，限{range_str}）"
                 return f"{prefix}（当前{size_str}）"
             return prefix
         return tok
