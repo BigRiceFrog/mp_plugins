@@ -873,7 +873,7 @@ class SubscribeRuleNotifier(_PluginBase):
     # 插件图标
     plugin_icon = "QQ_A.png"
     # 插件版本
-    plugin_version = "1.2.9"
+    plugin_version = "1.2.10"
     # 插件作者
     plugin_author = "BigRiceFrog"
     # 作者主页
@@ -1241,14 +1241,151 @@ class SubscribeRuleNotifier(_PluginBase):
             pass
         return f"{raw}MB"
 
+    @staticmethod
+    def _parse_num_range(raw: Any) -> Optional[Tuple[Optional[float], Optional[float]]]:
+        """解析单值（>=min）或区间（min-max）配置，返回 (min_val, max_val)。"""
+        text = str(raw or "").strip()
+        if not text:
+            return None
+        parts = [p.strip() for p in text.split("-") if p.strip()]
+        try:
+            if len(parts) == 1:
+                return float(parts[0]), None
+            if len(parts) == 2:
+                return float(parts[0]), float(parts[1])
+        except (TypeError, ValueError):
+            return None
+        return None
+
+    @staticmethod
+    def _torrent_age_minutes(pubdate: Any) -> Optional[float]:
+        """把种子发布时间换算为距今分钟数。"""
+        if pubdate is None or pubdate == "":
+            return None
+        try:
+            if isinstance(pubdate, (int, float)):
+                ts = float(pubdate)
+            elif isinstance(pubdate, datetime):
+                ts = pubdate.timestamp()
+            else:
+                s = str(pubdate).strip().replace("Z", "+00:00")
+                try:
+                    dt = datetime.fromisoformat(s)
+                except ValueError:
+                    dt = datetime.strptime(s[:19], "%Y-%m-%d %H:%M:%S")
+                ts = dt.timestamp()
+            return max(0.0, (time.time() - ts) / 60.0)
+        except Exception:
+            return None
+
+    @classmethod
+    def _explain_custom_rule_misses(
+        cls,
+        rule: Dict[str, Any],
+        torrent: Any,
+        subscribe: Any = None,
+    ) -> List[str]:
+        """逐项核对自定义规则子条件，只返回未通过的具体原因（体积/做种/发布时间/包含/排除）。"""
+        misses: List[str] = []
+        title = str(getattr(torrent, "title", "") or "")
+        desc = str(getattr(torrent, "description", "") or "")
+        hay = f"{title} {desc}".strip()
+
+        # 1. 包含关键词（include）
+        inc = str(rule.get("include") or "").strip()
+        if inc and hay:
+            try:
+                if not re.search(inc, hay, re.IGNORECASE):
+                    misses.append(f"缺关键词「{inc[:24]}」")
+            except re.error:
+                if inc.lower() not in hay.lower():
+                    misses.append(f"缺关键词「{inc[:24]}」")
+
+        # 2. 排除关键词（exclude）
+        exc = str(rule.get("exclude") or "").strip()
+        if exc and hay:
+            try:
+                m = re.search(exc, hay, re.IGNORECASE)
+                if m:
+                    misses.append(f"命中排除词「{m.group(0)[:20]}」")
+            except re.error:
+                if exc.lower() in hay.lower():
+                    misses.append(f"命中排除词「{exc[:20]}」")
+
+        # 3. 资源体积（MB）
+        size_range = str(rule.get("size_range") or "").strip()
+        parsed_size = cls._parse_num_range(size_range)
+        raw_size = getattr(torrent, "size", None)
+        if parsed_size is not None and raw_size is not None:
+            try:
+                size_mb = float(raw_size) / (1024 ** 2)
+                if size_mb > 0:
+                    min_mb, max_mb = parsed_size
+                    is_tv = cls._normalize_media_type(getattr(subscribe, "type", None)) == "电视剧"
+                    # 剧集按单集平均体积计算，这里仅在能明确判断时才报体积未过，避免合集误报
+                    ep_count = 1
+                    if is_tv:
+                        ep_list = getattr(torrent, "episode_list", None)
+                        if isinstance(ep_list, (list, tuple)) and len(ep_list) > 0:
+                            ep_count = len(ep_list)
+                        else:
+                            ep_m = re.search(r"(?:E|EP)\s*(\d{1,3})\s*-\s*(?:E|EP)?\s*(\d{1,3})", title, re.IGNORECASE)
+                            if ep_m and int(ep_m.group(2)) >= int(ep_m.group(1)):
+                                ep_count = int(ep_m.group(2)) - int(ep_m.group(1)) + 1
+                    eff_mb = size_mb / ep_count if ep_count > 1 else size_mb
+                    eff_str = cls._fmt_size(eff_mb * (1024 ** 2))
+                    range_str = cls._fmt_size_range(size_range)
+                    too_small = min_mb is not None and eff_mb < min_mb
+                    too_large = max_mb is not None and eff_mb > max_mb and (not is_tv or ep_count > 1)
+                    if too_small or too_large:
+                        lbl = "单集" if (is_tv and ep_count > 1) else "体积"
+                        if too_large:
+                            max_str = cls._fmt_size(max_mb * (1024 ** 2))
+                            misses.append(f"{lbl}{eff_str}>{max_str}")
+                        else:
+                            misses.append(f"{lbl}{eff_str}，限{range_str}")
+            except (TypeError, ValueError):
+                pass
+
+        # 4. 做种人数（seeders）
+        seed_range = cls._parse_num_range(rule.get("seeders"))
+        raw_seeders = getattr(torrent, "seeders", None)
+        if seed_range is not None and raw_seeders is not None:
+            try:
+                seeders = float(raw_seeders)
+                min_s, max_s = seed_range
+                s_txt = f"{int(seeders)}" if seeders.is_integer() else f"{seeders:.1f}"
+                if min_s is not None and seeders < min_s:
+                    min_txt = f"{int(min_s)}" if min_s.is_integer() else f"{min_s:.1f}"
+                    misses.append(f"做种{s_txt}<{min_txt}")
+                elif max_s is not None and seeders > max_s:
+                    max_txt = f"{int(max_s)}" if max_s.is_integer() else f"{max_s:.1f}"
+                    misses.append(f"做种{s_txt}>{max_txt}")
+            except (TypeError, ValueError):
+                pass
+
+        # 5. 发布时间（分钟）
+        pub_range = cls._parse_num_range(rule.get("publish_time"))
+        if pub_range is not None:
+            age_min = cls._torrent_age_minutes(getattr(torrent, "pubdate", None))
+            if age_min is not None:
+                min_m, max_m = pub_range
+                if min_m is not None and age_min < min_m:
+                    misses.append(f"发布{age_min:.0f}分钟<{min_m:.0f}分钟")
+                elif max_m is not None and age_min > max_m:
+                    misses.append(f"发布{age_min:.0f}分钟>{max_m:.0f}分钟")
+
+        return misses
+
     @classmethod
     def _human_rule_token(
         cls,
         token: str,
         custom_rules: Optional[Dict[str, Dict[str, Any]]] = None,
         torrent: Any = None,
+        subscribe: Any = None,
     ) -> str:
-        """给内置规则补充中文说明，并将自定义规则 ID 映射为规则名称（体积规则附带当前资源大小）。"""
+        """给内置规则补充中文说明，并将自定义规则 ID 映射为规则名称与具体未过的子条件。"""
         labels = {
             "FREE": "免费(FREE)",
             "CNSUB": "中字(CNSUB)",
@@ -1274,16 +1411,21 @@ class SubscribeRuleNotifier(_PluginBase):
         if isinstance(rule, dict):
             name = str(rule.get("name") or core).strip()
             prefix = f"非「{name}」" if neg else name
-            size_range = str(rule.get("size_range") or "").strip()
-            size_str = cls._fmt_size(getattr(torrent, "size", None)) if torrent is not None else ""
-            is_size_rule = bool(size_range) or any(
-                kw in name.lower() for kw in ("体积", "大小", "size", "gb", "mb")
-            )
-            if is_size_rule and size_str:
-                if size_range:
-                    range_str = cls._fmt_size_range(size_range)
-                    return f"{prefix}（当前{size_str}，限{range_str}）"
-                return f"{prefix}（当前{size_str}）"
+            if not neg and torrent is not None:
+                misses = cls._explain_custom_rule_misses(rule, torrent, subscribe=subscribe)
+                if misses:
+                    return f"{prefix}（{'；'.join(misses)}）"
+                # 没能精确匹配到子条件时，体积规则仍兜底附带当前大小与限制范围
+                size_range = str(rule.get("size_range") or "").strip()
+                size_str = cls._fmt_size(getattr(torrent, "size", None))
+                is_size_rule = bool(size_range) or any(
+                    kw in name.lower() for kw in ("体积", "大小", "size", "gb", "mb")
+                )
+                if is_size_rule and size_str:
+                    if size_range:
+                        range_str = cls._fmt_size_range(size_range)
+                        return f"{prefix}（当前{size_str}，限{range_str}）"
+                    return f"{prefix}（当前{size_str}）"
             return prefix
         return tok
 
@@ -1396,7 +1538,7 @@ class SubscribeRuleNotifier(_PluginBase):
                     for tok in tokens:
                         ok = self._eval_rule_expr(fm, group, tok, torrent)
                         if ok is False:
-                            missed.append(self._human_rule_token(tok, custom_rules=custom_rules, torrent=torrent))
+                            missed.append(self._human_rule_token(tok, custom_rules=custom_rules, torrent=torrent, subscribe=subscribe))
                     if missed:
                         tier_misses.append((idx, missed))
 
