@@ -205,6 +205,9 @@ _PAGE_CSS = (
     ".srn-det-note{font-size:11px;color:rgba(var(--v-theme-on-surface),0.45);white-space:nowrap}"
     ".srn-chip{display:inline-flex;align-items:center;font-size:11px;line-height:1.25;padding:2px 7px;border-radius:999px;font-weight:500;background:rgba(var(--v-theme-error),0.13);color:rgb(var(--v-theme-error));border:1px solid rgba(var(--v-theme-error),0.28);overflow-wrap:anywhere}"
     ".srn-chip strong{font-weight:700}"
+    ".srn-act-collapse{display:none;color:rgb(var(--v-theme-primary));border-color:rgba(var(--v-theme-primary),0.36)}"
+    ".srn-act-collapse:hover{background:rgba(var(--v-theme-primary),0.12);color:rgb(var(--v-theme-primary))}"
+    ".srn-row.srn-expanded .srn-act-collapse{display:inline-flex;align-items:center}"
     ".srn-more-items{margin-top:6px;padding:0;border:0;background:transparent;cursor:pointer;"
     "font-size:12px;color:rgb(var(--v-theme-primary));font-family:inherit}"
     ".srn-foot{margin-top:8px;font-size:11.5px;color:rgba(var(--v-theme-on-surface),0.50);line-height:1.45}"
@@ -386,7 +389,8 @@ _PAGE_JS = (
     "var row = btn && btn.closest ? btn.closest('.srn-row') : null;"
     "if (!row) { return; }"
     "var on = row.classList.toggle('srn-expanded');"
-    "btn.textContent = on ? '收起资源列表' : (btn.getAttribute('data-more-label') || '展开全部');"
+    "var mb = row.querySelector('.srn-more-items');"
+    "if (mb) { mb.textContent = on ? '收起资源列表' : (mb.getAttribute('data-more-label') || '展开全部'); }"
     "syncPosters();"
     "}"
     "function post(path, body, done) {"
@@ -941,7 +945,7 @@ class SubscribeRuleNotifier(_PluginBase):
     # 插件图标
     plugin_icon = "QQ_A.png"
     # 插件版本
-    plugin_version = "1.2.17"
+    plugin_version = "1.2.18"
     # 插件作者
     plugin_author = "BigRiceFrog"
     # 作者主页
@@ -2378,8 +2382,14 @@ class SubscribeRuleNotifier(_PluginBase):
             + (f"\n首次拦截：{_fmt_full_time(first_ts)}" if first_ts and first_ts < ts else "")
         )
         head_bits.append(f'<span class="srn-meta" title="{time_title}">{_esc(_fmt_short_time(ts))}</span>')
+        collapse_top_btn = (
+            '<button type="button" class="srn-act srn-act-collapse" '
+            'onclick="__srn.toggleItems(this)">收起资源列表</button>'
+            if len(items) > _VISIBLE_ITEMS else ""
+        )
         head_bits.append(
             '<span class="srn-actions">'
+            f'{collapse_top_btn}'
             f'<button type="button" class="srn-act" onclick="__srn.pushOne(this,\'{record_id}\')">重推</button>'
             f'<button type="button" class="srn-act srn-act-del" onclick="__srn.delOne(this,\'{record_id}\')">删除</button>'
             '</span>'
