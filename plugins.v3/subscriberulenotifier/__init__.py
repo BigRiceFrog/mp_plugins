@@ -873,7 +873,7 @@ class SubscribeRuleNotifier(_PluginBase):
     # 插件图标
     plugin_icon = "QQ_A.png"
     # 插件版本
-    plugin_version = "1.2.6"
+    plugin_version = "1.2.7"
     # 插件作者
     plugin_author = "BigRiceFrog"
     # 作者主页
@@ -1033,7 +1033,7 @@ class SubscribeRuleNotifier(_PluginBase):
                 if rule_groups is None:
                     rule_groups, all_groups = self._load_rule_context(subscribe)
                 detail = self._diagnose_rule_rejection(
-                    torrent_obj, rule_groups, all_groups
+                    torrent_obj, rule_groups, all_groups, subscribe=subscribe
                 )
             rejected.append({
                 "id": resource_id,
@@ -1156,13 +1156,99 @@ class SubscribeRuleNotifier(_PluginBase):
                 return None
         return None
 
+    @staticmethod
+    def _normalize_media_type(value: Any) -> str:
+        """把 subscribe.type / group.media_type 归一化为「电影」「电视剧」或空字符串。"""
+        if value is None:
+            return ""
+        raw = str(getattr(value, "value", value) or "").strip()
+        if not raw:
+            return ""
+        low = raw.lower()
+        if "剧" in raw or "tv" in low or "series" in low:
+            return "电视剧"
+        if "影" in raw or "movie" in low or "film" in low:
+            return "电影"
+        return raw
+
+    @staticmethod
+    def _human_rule_token(token: str) -> str:
+        """给常见内置规则代号补充中文说明，自定义规则保持原样。"""
+        labels = {
+            "FREE": "免费(FREE)",
+            "CNSUB": "中字(CNSUB)",
+            "SPECSUB": "特效字幕(SPECSUB)",
+            "BLURAY": "蓝光(BLURAY)",
+            "REMUX": "REMUX",
+            "DOLBY": "杜比(DOLBY)",
+            "DV": "杜比视界(DV)",
+            "HDR": "HDR",
+            "CN": "国语(CN)",
+            "ZH": "中文(ZH)",
+            "!CAM": "非枪版(!CAM)",
+            "!TS": "非TS(!TS)",
+        }
+        tok = token.strip()
+        return labels.get(tok.upper(), tok)
+
+    def _eval_rule_expr(self, fm: Any, group: Dict[str, Any], expr: str, torrent: Any) -> Optional[bool]:
+        """评估单条规则表达式（兼容外层括号及 `|` 或运算分支）。"""
+        import copy
+
+        s = expr.strip()
+        while s.startswith("(") and s.endswith(")"):
+            depth = 0
+            balanced = True
+            for i, ch in enumerate(s):
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0 and i < len(s) - 1:
+                        balanced = False
+                        break
+            if balanced:
+                s = s[1:-1].strip()
+            else:
+                break
+
+        # 顶层按 `|` 拆分为或分支，任一命中即算通过
+        parts: List[str] = []
+        buf: List[str] = []
+        depth = 0
+        for ch in s:
+            if ch == "(":
+                depth += 1
+            elif ch == ")" and depth > 0:
+                depth -= 1
+            if ch == "|" and depth == 0:
+                part = "".join(buf).strip()
+                if part:
+                    parts.append(part)
+                buf = []
+            else:
+                buf.append(ch)
+        tail = "".join(buf).strip()
+        if tail:
+            parts.append(tail)
+
+        if len(parts) > 1:
+            results = [self._eval_single_rule(fm, group, part, copy.copy(torrent)) for part in parts]
+            if any(r is True for r in results):
+                return True
+            if all(r is False for r in results):
+                return False
+            return None
+        return self._eval_single_rule(fm, group, s, copy.copy(torrent))
+
     def _diagnose_rule_rejection(
         self,
         torrent: Any,
         active_groups: List[str],
         all_groups: List[Dict[str, Any]],
+        subscribe: Any = None,
     ) -> str:
-        """零额外搜索地复用 MoviePilot FilterModule 对单条被拦截种子逐条比对规则。"""
+        """零额外搜索地复用 MoviePilot FilterModule，按媒体类型过滤规则组并定位最接近档位的缺失条件。"""
         if not active_groups or torrent is None:
             return ""
         try:
@@ -1171,12 +1257,23 @@ class SubscribeRuleNotifier(_PluginBase):
 
             fm = FilterModule()
             group_map = {str(g.get("name") or ""): g for g in (all_groups or [])}
-            probe = copy.copy(torrent)
-            notes: List[str] = []
+            sub_type = self._normalize_media_type(getattr(subscribe, "type", None))
+
+            # 按订阅媒体类型过滤无关规则组（例如电影跳过「电视剧」规则组）
+            target_groups: List[str] = []
             for gname in active_groups:
+                grp = group_map.get(gname)
+                gtype = self._normalize_media_type((grp or {}).get("media_type"))
+                if sub_type and gtype and gtype != sub_type:
+                    continue
+                target_groups.append(gname)
+            if not target_groups:
+                target_groups = list(active_groups)
+
+            notes: List[str] = []
+            for gname in target_groups:
                 group = group_map.get(gname)
                 rule_string = str((group or {}).get("rule_string") or "").strip()
-                # 先直接用规则组自身 rule_string 做单组评估（避免 mediainfo=None 时按 media_type 被跳过）
                 group_ok: Optional[bool] = None
                 if group and rule_string:
                     group_ok = self._eval_single_rule(fm, group, rule_string, copy.copy(torrent))
@@ -1194,24 +1291,26 @@ class SubscribeRuleNotifier(_PluginBase):
                     notes.append(f"未通过规则组「{gname}」")
                     continue
 
-                failed_tiers: List[str] = []
                 tiers = [t.strip() for t in rule_string.split(">") if t.strip()]
-                for tier in tiers:
+                tier_misses: List[Tuple[int, List[str]]] = []
+                for idx, tier in enumerate(tiers, start=1):
                     tokens = [tok.strip() for tok in tier.split("&") if tok.strip()]
                     missed: List[str] = []
                     for tok in tokens:
-                        ok = self._eval_single_rule(fm, group, tok, copy.copy(torrent))
+                        ok = self._eval_rule_expr(fm, group, tok, torrent)
                         if ok is False:
-                            missed.append(tok)
+                            missed.append(self._human_rule_token(tok))
                     if missed:
-                        failed_tiers.append(" & ".join(missed[:4]))
-                    if len(failed_tiers) >= 2:
-                        break
-                if failed_tiers:
-                    summary = " / ".join(failed_tiers)
-                    if len(tiers) > 2:
-                        summary += f"（共 {len(tiers)} 档）"
-                    notes.append(f"规则组「{gname}」未命中：{summary}")
+                        tier_misses.append((idx, missed))
+
+                if tier_misses:
+                    # 优先展示缺失条件最少的那一档（最接近命中的原因）
+                    best_idx, best_missed = min(tier_misses, key=lambda x: (len(x[1]), x[0]))
+                    miss_txt = "、".join(best_missed[:5])
+                    if len(tiers) > 1:
+                        notes.append(f"规则组「{gname}」第{best_idx}档缺：{miss_txt}（共{len(tiers)}档均未过）")
+                    else:
+                        notes.append(f"规则组「{gname}」缺：{miss_txt}")
                 else:
                     notes.append(f"未通过规则组「{gname}」")
             text = "；".join(notes)
@@ -1503,6 +1602,8 @@ class SubscribeRuleNotifier(_PluginBase):
         shown = items[: self._max_items]
         reasons = {str(item.get("reason") or "") for item in shown}
         merged_reason = reasons.pop() if len(reasons) == 1 and total == len(shown) else ""
+        details = {str(item.get("detail") or "").strip() for item in items}
+        merged_detail = next(iter(details)) if len(details) == 1 and "" not in details else ""
 
         lines = [f"本轮找到 {total} 个匹配资源，均未命中下载规则：", ""]
         for item in shown:
@@ -1514,7 +1615,7 @@ class SubscribeRuleNotifier(_PluginBase):
                 line += f"〔{_REASON_SHORT.get(reason, reason)}〕"
             lines.append(line)
             detail = str(item.get("detail") or "").strip()
-            if detail:
+            if detail and not merged_detail:
                 lines.append(f"  ↳ {detail}")
         if total > len(shown):
             lines.append(f"- 另有 {total - len(shown)} 个资源未列出")
@@ -1522,6 +1623,8 @@ class SubscribeRuleNotifier(_PluginBase):
         lines.append("")
         if merged_reason:
             lines.append(f"> 拦截原因：{merged_reason}")
+        if merged_detail:
+            lines.append(f"> 拦截详情：{merged_detail}")
         lines.append(f"> 同一资源 {self._dedupe_days} 天内不再提醒")
         return "\n".join(lines)
 
@@ -1940,7 +2043,7 @@ class SubscribeRuleNotifier(_PluginBase):
             )
             detail = str(entry.get("detail") or "").strip()
             detail_html = (
-                f'<div class="srn-item-detail">具体：{_esc(detail)}</div>'
+                f'<div class="srn-item-detail">拦截详情：{_esc(detail)}</div>'
                 if detail else ""
             )
             item_rows.append(
