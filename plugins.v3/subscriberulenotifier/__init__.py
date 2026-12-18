@@ -155,18 +155,26 @@ _PAGE_CSS = (
     ".srn-toast-close{margin-left:auto;border:0;background:transparent;color:inherit;cursor:pointer;"
     "font-size:15px;line-height:1;padding:0 4px;opacity:0.7}"
     ".srn-row{margin-bottom:12px;border-radius:12px;padding:12px;"
-    "border:1px solid rgba(var(--v-theme-on-surface),0.10);"
-    "background:rgb(var(--v-theme-surface));transition:background-color .15s ease,border-color .15s ease}"
-    ".srn-row:hover{border-color:rgba(var(--v-theme-on-surface),0.20)}"
-    ".srn-row.srn-on{background:rgba(var(--v-theme-primary),0.06);"
-    "border-color:rgba(var(--v-theme-primary),0.55)}"
+    "border:1.5px solid rgba(var(--v-theme-on-surface),0.10);"
+    "background:rgb(var(--v-theme-surface));"
+    "transition:background-color .15s ease,border-color .15s ease,box-shadow .15s ease}"
+    ".srn-row:hover{border-color:rgba(var(--v-theme-on-surface),0.22)}"
+    ".srn-row.srn-on{background:rgba(var(--v-theme-primary),0.10);"
+    "border-color:rgb(var(--v-theme-primary));"
+    "box-shadow:0 0 0 2px rgba(var(--v-theme-primary),0.32),0 6px 18px rgba(var(--v-theme-primary),0.12)}"
     ".srn-card-layout{display:flex;align-items:flex-start;gap:12px}"
-    ".srn-check{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;"
-    "margin:-2px 0 0 -4px;cursor:pointer;flex:0 0 auto;border-radius:6px}"
-    ".srn-check:hover{background:rgba(var(--v-theme-on-surface),0.06)}"
-    ".srn-check input{width:18px;height:18px;margin:0;cursor:pointer;accent-color:rgb(var(--v-theme-primary))}"
-    ".srn-poster-wrap{flex:0 0 auto;width:88px;height:132px;aspect-ratio:2/3;border-radius:8px;overflow:hidden;"
-    "background:rgba(var(--v-theme-on-surface),0.06)}"
+    ".srn-poster-wrap{position:relative;flex:0 0 auto;width:88px;height:132px;aspect-ratio:2/3;"
+    "border-radius:8px;overflow:hidden;background:rgba(var(--v-theme-on-surface),0.06);"
+    "cursor:pointer;user-select:none;-webkit-tap-highlight-color:transparent;"
+    "transition:box-shadow .15s ease,transform .12s ease}"
+    ".srn-poster-wrap:hover{box-shadow:0 0 0 2px rgba(var(--v-theme-primary),0.45)}"
+    ".srn-poster-wrap:active{transform:scale(0.97)}"
+    ".srn-poster-wrap:focus-visible{outline:2px solid rgb(var(--v-theme-primary));outline-offset:2px}"
+    ".srn-row.srn-on .srn-poster-wrap{box-shadow:0 0 0 2px rgb(var(--v-theme-primary))}"
+    ".srn-row.srn-on .srn-poster-wrap::after{content:'✓';position:absolute;top:6px;right:6px;"
+    "width:22px;height:22px;border-radius:999px;background:rgb(var(--v-theme-primary));"
+    "color:rgb(var(--v-theme-on-primary));font-size:13px;font-weight:700;line-height:22px;"
+    "text-align:center;box-shadow:0 2px 6px rgba(0,0,0,0.32)}"
     ".srn-poster-img{width:100%;height:100%;object-fit:cover;display:block}"
     ".srn-poster-empty{width:100%;height:100%;display:flex;align-items:center;justify-content:center;"
     "font-size:11px;color:rgba(var(--v-theme-on-surface),0.45)}"
@@ -220,11 +228,34 @@ _PAGE_CSS = (
     ".srn-empty-title{font-size:14px;font-weight:600;margin-top:8px;color:rgba(var(--v-theme-on-surface),0.78)}"
     ".srn-empty-sub{font-size:12px;margin-top:4px;line-height:1.5}"
     "@media (max-width:600px){"
+    ".srn-stat-card{padding:10px 12px}"
+    ".srn-stat-grid{gap:10px 16px}"
+    ".srn-kpi{min-width:calc(50% - 12px)}"
+    ".srn-kpi-val{font-size:18px}"
     ".srn-meta-pills{margin-left:0;width:100%}"
-    ".srn-card-layout{gap:9px}"
-    ".srn-poster-wrap{width:56px;height:84px}"
-    ".srn-actions{margin-left:0}"
-    ".srn-item{font-size:12px;padding:5px 7px}"
+    ".srn-filter-bar{gap:6px}"
+    ".srn-seg{width:100%}"
+    ".srn-flt{flex:1 1 0;height:32px;padding:0 6px}"
+    ".srn-search{flex:1 1 160px;min-width:0;max-width:none;height:36px}"
+    ".srn-btn-help{height:36px;padding:0 12px}"
+    ".srn-bar{padding:8px 10px;gap:7px}"
+    ".srn-gap{display:none}"
+    ".srn-btn{flex:1 1 calc(33.33% - 6px);min-width:0;height:34px;padding:0 8px;font-size:12px}"
+    ".srn-row{padding:10px;margin-bottom:10px}"
+    ".srn-card-layout{gap:10px}"
+    ".srn-poster-wrap{width:64px;height:96px}"
+    ".srn-row.srn-on .srn-poster-wrap::after{top:4px;right:4px;width:20px;height:20px;font-size:12px;line-height:20px}"
+    ".srn-head{gap:5px 6px}"
+    ".srn-title{font-size:13.5px}"
+    ".srn-meta{font-size:11.5px}"
+    ".srn-actions{margin-left:0;width:100%;margin-top:4px;justify-content:flex-end}"
+    ".srn-act{height:28px;padding:0 10px;font-size:11.5px}"
+    ".srn-item{font-size:12px;padding:6px 8px;gap:4px 6px}"
+    ".srn-item-time{margin-left:auto}"
+    ".srn-item-title{flex:1 1 100%;order:1}"
+    ".srn-item-detail{order:2;font-size:11px;gap:4px;padding-left:0}"
+    ".srn-chip{font-size:10.5px;padding:2px 6px}"
+    ".srn-more-items{padding:6px 0;font-size:12.5px}"
     "}"
 )
 
@@ -343,18 +374,21 @@ _PAGE_JS = (
     "}"
     "}"
     "function toggle(el, id) {"
-    "if (el.checked) { state.sel[id] = 1; } else { delete state.sel[id]; }"
-    "var row = el.closest ? el.closest('.srn-row') : null;"
-    "if (row) { row.classList.toggle('srn-on', !!el.checked); }"
+    "var on = !state.sel[id];"
+    "if (on) { state.sel[id] = 1; } else { delete state.sel[id]; }"
+    "var row = el && el.closest ? el.closest('.srn-row') : null;"
+    "if (row) { row.classList.toggle('srn-on', on); }"
+    "var pw = row ? row.querySelector('.srn-poster-wrap') : el;"
+    "if (pw) { pw.setAttribute('aria-pressed', on ? 'true' : 'false'); }"
     "sync();"
     "}"
     "function all(el) {"
-    "var vis = visibleRows(), i, id, cb;"
+    "var vis = visibleRows(), i, id, pw;"
     "for (i = 0; i < vis.length; i++) {"
     "id = vis[i].getAttribute('data-id');"
-    "cb = vis[i].querySelector('input.srn-cb');"
-    "if (cb) { cb.checked = el.checked; }"
     "vis[i].classList.toggle('srn-on', !!el.checked);"
+    "pw = vis[i].querySelector('.srn-poster-wrap');"
+    "if (pw) { pw.setAttribute('aria-pressed', el.checked ? 'true' : 'false'); }"
     "if (el.checked) { state.sel[id] = 1; } else { delete state.sel[id]; }"
     "}"
     "sync();"
@@ -493,8 +527,8 @@ _PAGE_JS = (
     "var s = q('srn-search'); if (s) { s.value = ''; }"
     "var bs = document.querySelectorAll('.srn-flt'), i;"
     "for (i = 0; i < bs.length; i++) { bs[i].classList.toggle('active', bs[i].id === 'srn-flt-all'); }"
-    "var cbs = document.querySelectorAll('input.srn-cb'); for (i = 0; i < cbs.length; i++) { cbs[i].checked = false; }"
-    "var rs = rows(); for (i = 0; i < rs.length; i++) { rs[i].classList.remove('srn-on'); }"
+    "var allCb = q('srn-all'); if (allCb) { allCb.checked = false; }"
+    "var rs = rows(); for (i = 0; i < rs.length; i++) { rs[i].classList.remove('srn-on'); var pw = rs[i].querySelector('.srn-poster-wrap'); if (pw) { pw.setAttribute('aria-pressed', 'false'); } }"
     "restat(); applyView();"
     "}"
     "if (!window.__srnResizeBound) { window.__srnResizeBound = 1;"
@@ -945,7 +979,7 @@ class SubscribeRuleNotifier(_PluginBase):
     # 插件图标
     plugin_icon = "QQ_A.png"
     # 插件版本
-    plugin_version = "1.2.18"
+    plugin_version = "1.2.19"
     # 插件作者
     plugin_author = "BigRiceFrog"
     # 作者主页
@@ -2449,11 +2483,11 @@ class SubscribeRuleNotifier(_PluginBase):
             f'<div class="srn-row" data-id="{record_id}" data-status="{status_key}" '
             f'data-time="{ts}" data-count="{total_items}" data-search="{search_attr}">'
             '<div class="srn-card-layout">'
-            '<label class="srn-check">'
-            f'<input type="checkbox" class="srn-cb" data-id="{record_id}" '
-            f'onclick="__srn.toggle(this,\'{record_id}\')">'
-            '</label>'
-            f'<div class="srn-poster-wrap">{poster_html}</div>'
+            f'<div class="srn-poster-wrap" role="button" tabindex="0" aria-pressed="false" '
+            'aria-label="点击海报选中或取消选中" title="点击海报选中" '
+            f'onclick="__srn.toggle(this,\'{record_id}\')" '
+            f'onkeydown="if(event.key===\'Enter\'||event.key===\' \'){{event.preventDefault();__srn.toggle(this,\'{record_id}\');}}">'
+            f'{poster_html}</div>'
             '<div class="srn-body">'
             f'<div class="srn-head">{"".join(head_bits)}</div>'
             f'{error_html}'
@@ -2538,7 +2572,7 @@ class SubscribeRuleNotifier(_PluginBase):
             '<button type="button" class="srn-btn-help" onclick="__srn.toggleHelp()">? 说明</button>'
             '</div>'
             '<div class="srn-help" id="srn-help">'
-            '同一订阅的多次拦截已自动合并为一张卡片，新增资源原地追加并标记「新」。'
+            '同一订阅的多次拦截已自动合并为一张卡片，新增资源原地追加并标记「新」。点击卡片海报即可选中或取消选中。'
             '「重推 / 推送选中」会按当前渠道重新发送最近一轮通知（不新增记录、不动去重缓存）；'
             '「删除 / 删除选中」会同步清除该卡片下所有关联资源的去重缓存，之后可再次提醒；'
             '「全部清除」将清空所有记录与缓存。'
