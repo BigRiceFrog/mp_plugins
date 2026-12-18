@@ -200,7 +200,15 @@ _PAGE_CSS = (
     ".srn-reason{font-size:11px;padding:1px 6px;border-radius:4px;white-space:nowrap;"
     "background:rgba(var(--v-theme-on-surface),0.08);color:rgba(var(--v-theme-on-surface),0.66)}"
     ".srn-item-time{font-size:11px;color:rgba(var(--v-theme-on-surface),0.45);white-space:nowrap}"
-    ".srn-item-detail{flex:1 0 100%;font-size:11.5px;line-height:1.4;margin-top:2px;color:rgba(var(--v-theme-warning),0.95);padding-left:2px;overflow-wrap:anywhere}"
+    ".srn-item-detail{flex:1 0 100%;display:flex;flex-wrap:wrap;align-items:center;gap:4px 5px;font-size:11.5px;line-height:1.35;margin-top:4px;color:rgba(var(--v-theme-on-surface),0.56);padding-left:2px;overflow-wrap:anywhere}"
+    ".srn-det-lbl{color:rgba(var(--v-theme-on-surface),0.58);white-space:nowrap}"
+    ".srn-det-note{font-size:11px;color:rgba(var(--v-theme-on-surface),0.45);white-space:nowrap}"
+    ".srn-chip{display:inline-flex;align-items:center;font-size:11px;line-height:1.25;padding:2px 7px;border-radius:999px;font-weight:500;border:1px solid transparent;overflow-wrap:anywhere}"
+    ".srn-chip strong{font-weight:700}"
+    ".srn-chip-size{background:rgba(var(--v-theme-error),0.13);color:rgb(var(--v-theme-error));border-color:rgba(var(--v-theme-error),0.28)}"
+    ".srn-chip-seed{background:rgba(var(--v-theme-warning),0.15);color:rgb(var(--v-theme-warning));border-color:rgba(var(--v-theme-warning),0.32)}"
+    ".srn-chip-free{background:rgba(var(--v-theme-primary),0.13);color:rgb(var(--v-theme-primary));border-color:rgba(var(--v-theme-primary),0.28)}"
+    ".srn-chip-sub{background:rgba(var(--v-theme-on-surface),0.08);color:rgba(var(--v-theme-on-surface),0.86);border-color:rgba(var(--v-theme-on-surface),0.16)}"
     ".srn-more-items{margin-top:6px;padding:0;border:0;background:transparent;cursor:pointer;"
     "font-size:12px;color:rgb(var(--v-theme-primary));font-family:inherit}"
     ".srn-foot{margin-top:8px;font-size:11.5px;color:rgba(var(--v-theme-on-surface),0.50);line-height:1.45}"
@@ -542,6 +550,81 @@ def _reason_short_label(reason: str) -> str:
     return reason[:8] if reason else "拦截"
 
 
+def _split_top_level(text: str, sep: str) -> List[str]:
+    """按顶层分隔符切分（忽略中文/英文括号内部）。"""
+    parts: List[str] = []
+    buf: List[str] = []
+    depth = 0
+    for ch in text:
+        if ch in ("（", "("):
+            depth += 1
+        elif ch in ("）", ")") and depth > 0:
+            depth -= 1
+        if ch == sep and depth == 0:
+            seg = "".join(buf).strip()
+            if seg:
+                parts.append(seg)
+            buf = []
+        else:
+            buf.append(ch)
+    tail = "".join(buf).strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _detail_chip_html(token: str) -> str:
+    """将单个缺失条件渲染为带语义颜色的胶囊，括号内差值加粗突出。"""
+    tok = token.strip()
+    if not tok:
+        return ""
+    m = re.match(r"^([^（]+?)（(.+)）$", tok)
+    # 优先按括号内实际未过原因着色（避免规则名含「体积」时把「做种1<5」误标成红色）
+    check_txt = m.group(2) if m else tok
+    if "体积" in check_txt or "单集" in check_txt or "GB" in check_txt or "MB" in check_txt:
+        cls = "srn-chip-size"
+    elif "做种" in check_txt:
+        cls = "srn-chip-seed"
+    elif "FREE" in check_txt.upper() or "免费" in check_txt or "促销" in check_txt:
+        cls = "srn-chip-free"
+    else:
+        cls = "srn-chip-sub"
+
+    if m:
+        body = f"{_esc(m.group(1).strip())}<strong>（{_esc(m.group(2).strip())}）</strong>"
+    else:
+        body = _esc(tok)
+    return f'<span class="srn-chip {cls}">{body}</span>'
+
+
+_DETAIL_SEG_RE = re.compile(
+    r"^(规则组「[^」]+」(?:第\d+档)?缺：)(.+?)(?:（共(\d+)档均未过）)?$"
+)
+
+
+def _render_detail_html(detail: str) -> str:
+    """把拦截详情字符串渲染为「弱化前缀 + 彩色缺失项胶囊 + 弱化说明」，兼容历史旧记录。"""
+    raw = str(detail or "").strip()
+    if not raw:
+        return ""
+    segments = _split_top_level(raw, "；")
+    chunks: List[str] = []
+    for seg in segments:
+        matched = _DETAIL_SEG_RE.match(seg.strip())
+        if not matched:
+            chunks.append(f'<span class="srn-det-lbl">{_esc(seg)}</span>')
+            continue
+        prefix, items_raw, total_tiers = matched.groups()
+        prefix_txt = re.sub(r"第(\d+)档缺：", r"第\1优先级缺：", prefix)
+        chips = "".join(_detail_chip_html(tok) for tok in _split_top_level(items_raw, "、"))
+        note = (
+            f'<span class="srn-det-note">全部{total_tiers}个优先级均未过</span>'
+            if total_tiers else ""
+        )
+        chunks.append(f'<span class="srn-det-lbl">{_esc(prefix_txt)}</span>{chips}{note}')
+    return f'<div class="srn-item-detail">{"".join(chunks)}</div>'
+
+
 def _parse_items_from_text(text: str, ts: float) -> List[Dict[str, Any]]:
     """从旧版纯文本通知正文中解析资源列表，用于历史记录合并与结构化展示。"""
     if not text:
@@ -873,7 +956,7 @@ class SubscribeRuleNotifier(_PluginBase):
     # 插件图标
     plugin_icon = "QQ_A.png"
     # 插件版本
-    plugin_version = "1.2.14"
+    plugin_version = "1.2.15"
     # 插件作者
     plugin_author = "BigRiceFrog"
     # 作者主页
@@ -2340,10 +2423,7 @@ class SubscribeRuleNotifier(_PluginBase):
                 if last_seen else ""
             )
             detail = str(entry.get("detail") or "").strip()
-            detail_html = (
-                f'<div class="srn-item-detail">拦截详情：{_esc(detail)}</div>'
-                if detail else ""
-            )
+            detail_html = _render_detail_html(detail) if detail else ""
             item_rows.append(
                 f'<div class="srn-item{extra_cls}">'
                 f'{site_html}{new_html}'
