@@ -868,7 +868,7 @@ class SubscribeRuleNotifier(_PluginBase):
     # 插件图标
     plugin_icon = "QQ_A.png"
     # 插件版本
-    plugin_version = "1.2.4"
+    plugin_version = "1.2.5"
     # 插件作者
     plugin_author = "BigRiceFrog"
     # 作者主页
@@ -1069,6 +1069,10 @@ class SubscribeRuleNotifier(_PluginBase):
             logger.info(
                 f"{self.LOG_TAG}规则诊断汇总【{sub_name}】：本轮缓存 {len(cached_torrents)} 条 / 全局缓存 {len(by_key_snapshot)} 条，"
                 f"本轮新增优先级拦截 {len(rule_items)} 条，成功诊断 {len(diag_items)} 条"
+                + (
+                    f"（生效规则组={rule_groups}, 总规则组={len(all_groups or [])}）"
+                    if not diag_items else ""
+                )
             )
         if diag_items:
             for entry in diag_items[:5]:
@@ -1164,17 +1168,22 @@ class SubscribeRuleNotifier(_PluginBase):
             probe = copy.copy(torrent)
             notes: List[str] = []
             for gname in active_groups:
-                # 先用官方 filter_torrents(rule_groups=[gname], ...) 确认是否是该规则组拦下的
-                try:
-                    group_passed = fm.filter_torrents(rule_groups=[gname], torrent_list=[probe])
-                except Exception as group_err:
-                    logger.warning(f"{self.LOG_TAG}规则组「{gname}」诊断调用失败：{group_err}")
-                    continue
-                if group_passed:
-                    continue
-
                 group = group_map.get(gname)
                 rule_string = str((group or {}).get("rule_string") or "").strip()
+                # 先直接用规则组自身 rule_string 做单组评估（避免 mediainfo=None 时按 media_type 被跳过）
+                group_ok: Optional[bool] = None
+                if group and rule_string:
+                    group_ok = self._eval_single_rule(fm, group, rule_string, copy.copy(torrent))
+                if group_ok is None:
+                    try:
+                        group_passed = fm.filter_torrents(rule_groups=[gname], torrent_list=[copy.copy(torrent)])
+                        group_ok = bool(group_passed)
+                    except Exception as group_err:
+                        logger.warning(f"{self.LOG_TAG}规则组「{gname}」诊断调用失败：{group_err}")
+                        continue
+                if group_ok:
+                    continue
+
                 if not group or not rule_string:
                     notes.append(f"未通过规则组「{gname}」")
                     continue
