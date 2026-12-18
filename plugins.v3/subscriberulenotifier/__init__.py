@@ -61,7 +61,7 @@ _MAX_HISTORY = 300
 # 单个订阅合并卡片最多保留的拦截资源条目数
 _MAX_MERGED_ITEMS = 50
 # 单个卡片默认展示的资源条数，超出折叠
-_VISIBLE_ITEMS = 5
+_VISIBLE_ITEMS = 3
 # 详情页默认展示的卡片数，超出点击「加载更多」
 _PAGE_SIZE = 20
 # 一次「推送选中」最多重发的条数
@@ -941,7 +941,7 @@ class SubscribeRuleNotifier(_PluginBase):
     # 插件图标
     plugin_icon = "QQ_A.png"
     # 插件版本
-    plugin_version = "1.2.16"
+    plugin_version = "1.2.17"
     # 插件作者
     plugin_author = "BigRiceFrog"
     # 作者主页
