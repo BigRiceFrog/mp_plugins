@@ -43,9 +43,11 @@ else:
 # 运行时钩子状态挂在订阅活动类上，插件重载后仍能复用同一份实例引用
 _STATE_ATTR = "_subscribe_rule_notifier_state"
 _INSTALL_LOCK = threading.RLock()
-# 按 run 实例 id 暂存本轮被优先级拦截的种子对象（兼容 __slots__ 类，零额外搜索）
+# 按 run 实例 id 及 resource_id 双键暂存本轮被优先级拦截的种子对象（兼容 __slots__ 类与不同 run 引用，零额外搜索）
 _TORRENT_CACHE: Dict[int, Dict[str, Any]] = {}
+_TORRENT_BY_KEY: Dict[str, Tuple[float, Any]] = {}
 _TORRENT_CACHE_LOCK = threading.Lock()
+_RES_LOGGED = False
 
 # 订阅活动记录中的拒绝原因
 REASON_RULE = "不符合优先级过滤规则"
@@ -794,18 +796,23 @@ def _wrap_resource(original):
     """包装订阅活动 resource()，零额外搜索地在内存中暂存被优先级规则拦截的种子对象。"""
 
     def wrapper(run, context, decision, reason=None):
+        global _RES_LOGGED
         result = original(run, context, decision, reason)
         try:
-            if (
-                str(decision) == "rejected"
-                and str(reason or "") == REASON_RULE
-                and _active_instance(type(run)) is not None
-            ):
+            active_inst = _active_instance(type(run))
+            if not _RES_LOGGED:
+                _RES_LOGGED = True
+                logger.info(
+                    f"【订阅规则拦截提醒】诊断钩子首次触发："
+                    f"type={type(run).__name__}, decision={decision!r}, reason={reason!r}, active={active_inst is not None}"
+                )
+            if str(decision) == "rejected" and str(reason or "") == REASON_RULE:
                 torrent = getattr(context, "torrent_info", context)
                 site_id = getattr(torrent, "site", None)
                 title = str(getattr(torrent, "title", ""))[:500]
                 tid = getattr(torrent, "tid", None) or title
                 key = hashlib.sha256(f"{site_id}:{tid}".encode()).hexdigest()[:32]
+                now = time.time()
                 run_id = id(run)
                 with _TORRENT_CACHE_LOCK:
                     if len(_TORRENT_CACHE) > 50 and run_id not in _TORRENT_CACHE:
@@ -813,12 +820,19 @@ def _wrap_resource(original):
                     cache = _TORRENT_CACHE.setdefault(run_id, {})
                     if len(cache) < 200:
                         cache[key] = torrent
+                    if len(_TORRENT_BY_KEY) > 300:
+                        cutoff = now - 600
+                        for old_k in [k for k, (ts, _) in list(_TORRENT_BY_KEY.items()) if ts < cutoff]:
+                            _TORRENT_BY_KEY.pop(old_k, None)
+                        if len(_TORRENT_BY_KEY) > 300:
+                            _TORRENT_BY_KEY.pop(next(iter(_TORRENT_BY_KEY)), None)
+                    _TORRENT_BY_KEY[key] = (now, torrent)
         except Exception as err:
             logger.warning(f"【订阅规则拦截提醒】暂存被拦截种子失败：{err}")
         return result
 
     wrapper.__srn_res_wrapped__ = True
-    wrapper.__srn_res_ver__ = 2
+    wrapper.__srn_res_ver__ = 3
     wrapper.__wrapped__ = original
     return wrapper
 
@@ -839,10 +853,10 @@ def _install_runtime_patch() -> bool:
             SubscriptionActivityService._finish_run = staticmethod(_wrap_finish(current_finish))
             logger.info("【订阅规则拦截提醒】运行时钩子已就绪")
         current_resource = getattr(SubscriptionActivityRun, "resource", None)
-        if current_resource is not None and getattr(current_resource, "__srn_res_ver__", 0) < 2:
+        if current_resource is not None and getattr(current_resource, "__srn_res_ver__", 0) < 3:
             raw_resource = getattr(current_resource, "__wrapped__", current_resource)
             SubscriptionActivityRun.resource = _wrap_resource(raw_resource)
-            logger.info("【订阅规则拦截提醒】规则诊断钩子已就绪 (v2)")
+            logger.info("【订阅规则拦截提醒】规则诊断钩子已就绪 (v3)")
         return True
 
 
@@ -854,7 +868,7 @@ class SubscribeRuleNotifier(_PluginBase):
     # 插件图标
     plugin_icon = "QQ_A.png"
     # 插件版本
-    plugin_version = "1.2.3"
+    plugin_version = "1.2.4"
     # 插件作者
     plugin_author = "BigRiceFrog"
     # 作者主页
@@ -991,6 +1005,7 @@ class SubscribeRuleNotifier(_PluginBase):
 
         with _TORRENT_CACHE_LOCK:
             cached_torrents = _TORRENT_CACHE.pop(id(run), None) or {}
+            by_key_snapshot = dict(_TORRENT_BY_KEY)
 
         rule_groups = None
         all_groups = None
@@ -1005,11 +1020,14 @@ class SubscribeRuleNotifier(_PluginBase):
             if not resource_id:
                 continue
             detail = ""
-            if reason == REASON_RULE and resource_id in cached_torrents:
+            torrent_obj = cached_torrents.get(resource_id)
+            if torrent_obj is None and resource_id in by_key_snapshot:
+                torrent_obj = by_key_snapshot[resource_id][1]
+            if reason == REASON_RULE and torrent_obj is not None:
                 if rule_groups is None:
                     rule_groups, all_groups = self._load_rule_context(subscribe)
                 detail = self._diagnose_rule_rejection(
-                    cached_torrents[resource_id], rule_groups, all_groups
+                    torrent_obj, rule_groups, all_groups
                 )
             rejected.append({
                 "id": resource_id,
@@ -1049,7 +1067,7 @@ class SubscribeRuleNotifier(_PluginBase):
         sub_name = getattr(subscribe, "name", None) or getattr(subscribe, "keyword", None) or "订阅"
         if rule_items:
             logger.info(
-                f"{self.LOG_TAG}规则诊断汇总【{sub_name}】：缓存种子 {len(cached_torrents)} 条，"
+                f"{self.LOG_TAG}规则诊断汇总【{sub_name}】：本轮缓存 {len(cached_torrents)} 条 / 全局缓存 {len(by_key_snapshot)} 条，"
                 f"本轮新增优先级拦截 {len(rule_items)} 条，成功诊断 {len(diag_items)} 条"
             )
         if diag_items:
