@@ -195,6 +195,7 @@ _PAGE_CSS = (
     ".srn-reason{font-size:11px;padding:1px 6px;border-radius:4px;white-space:nowrap;"
     "background:rgba(var(--v-theme-on-surface),0.08);color:rgba(var(--v-theme-on-surface),0.66)}"
     ".srn-item-time{font-size:11px;color:rgba(var(--v-theme-on-surface),0.45);white-space:nowrap}"
+    ".srn-item-detail{flex:1 0 100%;font-size:11.5px;line-height:1.4;margin-top:2px;color:rgba(var(--v-theme-warning),0.95);padding-left:2px;overflow-wrap:anywhere}"
     ".srn-more-items{margin-top:6px;padding:0;border:0;background:transparent;cursor:pointer;"
     "font-size:12px;color:rgb(var(--v-theme-primary));font-family:inherit}"
     ".srn-foot{margin-top:8px;font-size:11.5px;color:rgba(var(--v-theme-on-surface),0.50);line-height:1.45}"
@@ -625,6 +626,8 @@ def _merge_resource_items(
             cur["site"] = str(raw.get("site") or cur.get("site") or "")
             cur["title"] = str(raw.get("title") or cur.get("title") or "")
             cur["reason"] = str(raw.get("reason") or cur.get("reason") or "")
+            if raw.get("detail"):
+                cur["detail"] = str(raw["detail"])
             if raw.get("id") and not cur.get("id"):
                 cur["id"] = str(raw["id"])
             cur["first_seen"] = min(float(cur.get("first_seen") or ts_first), ts_first)
@@ -636,6 +639,7 @@ def _merge_resource_items(
                 "site": str(raw.get("site") or ""),
                 "title": str(raw.get("title") or "未知资源"),
                 "reason": str(raw.get("reason") or REASON_FILTER_FALLBACK),
+                "detail": str(raw.get("detail") or ""),
                 "first_seen": ts_first,
                 "last_seen": ts_last,
                 "is_new": bool(mark_new),
@@ -783,6 +787,37 @@ def _wrap_finish(original):
     return wrapper
 
 
+def _wrap_resource(original):
+    """包装订阅活动 resource()，零额外搜索地在内存中暂存被优先级规则拦截的种子对象。"""
+
+    def wrapper(run, context, decision, reason=None):
+        result = original(run, context, decision, reason)
+        try:
+            if (
+                str(decision) == "rejected"
+                and str(reason or "") == REASON_RULE
+                and _active_instance(type(run)) is not None
+            ):
+                torrent = getattr(context, "torrent_info", context)
+                site_id = getattr(torrent, "site", None)
+                title = str(getattr(torrent, "title", ""))[:500]
+                tid = getattr(torrent, "tid", None) or title
+                key = hashlib.sha256(f"{site_id}:{tid}".encode()).hexdigest()[:32]
+                cache = getattr(run, "_srn_rejected_torrents", None)
+                if cache is None:
+                    cache = {}
+                    setattr(run, "_srn_rejected_torrents", cache)
+                if len(cache) < 200:
+                    cache[key] = torrent
+        except Exception:
+            pass
+        return result
+
+    wrapper.__srn_res_wrapped__ = True
+    wrapper.__wrapped__ = original
+    return wrapper
+
+
 def _install_runtime_patch() -> bool:
     """幂等地安装订阅活动运行时钩子。"""
     if SubscriptionActivityRun is None or SubscriptionActivityService is None:
@@ -798,6 +833,9 @@ def _install_runtime_patch() -> bool:
         if not getattr(current_finish, "__srn_wrapped__", False):
             SubscriptionActivityService._finish_run = staticmethod(_wrap_finish(current_finish))
             logger.info("【订阅规则拦截提醒】运行时钩子已就绪")
+        current_resource = getattr(SubscriptionActivityRun, "resource", None)
+        if current_resource is not None and not getattr(current_resource, "__srn_res_wrapped__", False):
+            SubscriptionActivityRun.resource = _wrap_resource(current_resource)
         return True
 
 
@@ -809,7 +847,7 @@ class SubscribeRuleNotifier(_PluginBase):
     # 插件图标
     plugin_icon = "QQ_A.png"
     # 插件版本
-    plugin_version = "1.1.5"
+    plugin_version = "1.2.0"
     # 插件作者
     plugin_author = "BigRiceFrog"
     # 作者主页
@@ -944,6 +982,15 @@ class SubscribeRuleNotifier(_PluginBase):
         ):
             return
 
+        cached_torrents = getattr(run, "_srn_rejected_torrents", None) or {}
+        if hasattr(run, "_srn_rejected_torrents"):
+            try:
+                setattr(run, "_srn_rejected_torrents", None)
+            except Exception:
+                pass
+
+        rule_groups = None
+        all_groups = None
         rejected = []
         for resource in self._detail_resources(snapshot):
             if str(resource.get("decision")) != "rejected":
@@ -954,11 +1001,19 @@ class SubscribeRuleNotifier(_PluginBase):
             resource_id = str(resource.get("resource_id") or "")
             if not resource_id:
                 continue
+            detail = ""
+            if reason == REASON_RULE and resource_id in cached_torrents:
+                if rule_groups is None:
+                    rule_groups, all_groups = self._load_rule_context(subscribe)
+                detail = self._diagnose_rule_rejection(
+                    cached_torrents[resource_id], rule_groups, all_groups
+                )
             rejected.append({
                 "id": resource_id,
                 "title": str(resource.get("title") or "未知资源"),
                 "site": str(resource.get("site") or ""),
                 "reason": reason,
+                "detail": detail,
             })
         if not rejected:
             return
@@ -986,6 +1041,14 @@ class SubscribeRuleNotifier(_PluginBase):
 
         self._save_notified(notified)
         fresh.sort(key=lambda item: (item["site"], item["title"]))
+        diag_items = [item for item in fresh if item.get("detail")]
+        if diag_items:
+            sub_name = getattr(subscribe, "name", None) or getattr(subscribe, "keyword", None) or "订阅"
+            for entry in diag_items[:5]:
+                logger.info(
+                    f"{self.LOG_TAG}规则诊断【{sub_name}】{entry.get('site') or ''}｜"
+                    f"{str(entry.get('title') or '')[:60]} → {entry['detail']}"
+                )
         self._notify(subscribe, fresh)
 
     @staticmethod
@@ -996,6 +1059,79 @@ class SubscribeRuleNotifier(_PluginBase):
             return []
         resources = details.get("resources")
         return [item for item in resources if isinstance(item, dict)] if isinstance(resources, list) else []
+
+    def _load_rule_context(self, subscribe: Any) -> Tuple[List[str], List[Dict[str, Any]]]:
+        """读取当前订阅生效的规则组名称列表以及全部用户过滤规则组配置。"""
+        try:
+            from app.db.systemconfig_oper import SystemConfigOper
+            from app.schemas.types import SystemConfigKey
+
+            sys_cfg = SystemConfigOper()
+            sub_groups = getattr(subscribe, "filter_groups", None)
+            if sub_groups:
+                active = list(sub_groups) if isinstance(sub_groups, (list, tuple)) else [str(sub_groups)]
+            elif getattr(subscribe, "best_version", False):
+                raw = sys_cfg.get(SystemConfigKey.BestVersionFilterRuleGroups)
+                active = list(raw) if isinstance(raw, (list, tuple)) else []
+            else:
+                raw = sys_cfg.get(SystemConfigKey.SubscribeFilterRuleGroups)
+                active = list(raw) if isinstance(raw, (list, tuple)) else []
+            all_raw = sys_cfg.get(SystemConfigKey.UserFilterRuleGroups)
+            all_groups = [g for g in (all_raw or []) if isinstance(g, dict)]
+            return [str(x) for x in active if x], all_groups
+        except Exception as error:
+            logger.debug(f"{self.LOG_TAG}读取规则组配置失败：{error}")
+            return [], []
+
+    def _diagnose_rule_rejection(
+        self,
+        torrent: Any,
+        active_groups: List[str],
+        all_groups: List[Dict[str, Any]],
+    ) -> str:
+        """零额外搜索地用 FilterModule 对单条被拦截种子逐条比对规则，定位具体未命中项。"""
+        if not active_groups or not all_groups or torrent is None:
+            return ""
+        try:
+            from app.modules.filter import FilterModule
+
+            fm = FilterModule()
+            group_map = {str(g.get("name") or ""): g for g in all_groups}
+            notes: List[str] = []
+            for gname in active_groups:
+                group = group_map.get(gname)
+                if not group:
+                    continue
+                rule_string = str(group.get("rule_string") or "").strip()
+                if not rule_string:
+                    continue
+                failed_tiers: List[str] = []
+                # MoviePilot 规则字符串按 `>` 划分优先级档位，同档位内按 `&` 组合（与关系）
+                tiers = [t.strip() for t in rule_string.split(">") if t.strip()]
+                for tier in tiers:
+                    tokens = [tok.strip() for tok in tier.split("&") if tok.strip()]
+                    missed: List[str] = []
+                    for tok in tokens:
+                        try:
+                            passed = fm.filter_torrents(rule_string=tok, torrent_list=[torrent])
+                        except Exception:
+                            passed = None
+                        if passed == []:
+                            missed.append(tok)
+                    if missed:
+                        failed_tiers.append(" & ".join(missed[:4]))
+                    if len(failed_tiers) >= 2:
+                        break
+                if failed_tiers:
+                    summary = " / ".join(failed_tiers)
+                    if len(tiers) > 2:
+                        summary += f"（共 {len(tiers)} 档）"
+                    notes.append(f"规则组「{gname}」未命中：{summary}")
+            text = "；".join(notes)
+            return text[:160] + ("…" if len(text) > 160 else "")
+        except Exception as error:
+            logger.debug(f"{self.LOG_TAG}规则诊断失败：{error}")
+            return ""
 
     def _reason_enabled(self, reason: str) -> bool:
         """判断当前拦截原因是否在用户选择的提醒范围内。"""
@@ -1290,6 +1426,9 @@ class SubscribeRuleNotifier(_PluginBase):
                 reason = str(item.get("reason") or "")
                 line += f"〔{_REASON_SHORT.get(reason, reason)}〕"
             lines.append(line)
+            detail = str(item.get("detail") or "").strip()
+            if detail:
+                lines.append(f"  ↳ {detail}")
         if total > len(shown):
             lines.append(f"- 另有 {total - len(shown)} 个资源未列出")
 
@@ -1576,6 +1715,7 @@ class SubscribeRuleNotifier(_PluginBase):
                     "site": str(raw.get("site") or ""),
                     "title": str(raw.get("title") or "未知资源"),
                     "reason": str(raw.get("reason") or REASON_FILTER_FALLBACK),
+                    "detail": str(raw.get("detail") or ""),
                     "first_seen": now,
                     "last_seen": now,
                     "is_new": True,
@@ -1660,6 +1800,7 @@ class SubscribeRuleNotifier(_PluginBase):
             search_parts.append(str(entry.get("site") or ""))
             search_parts.append(str(entry.get("title") or ""))
             search_parts.append(str(entry.get("reason") or ""))
+            search_parts.append(str(entry.get("detail") or ""))
         search_attr = _esc(" ".join(search_parts).lower())
 
         badge_cls = "srn-badge-err" if failed else "srn-badge-ok"
@@ -1710,11 +1851,17 @@ class SubscribeRuleNotifier(_PluginBase):
                 f'<span class="srn-item-time">{_esc(_fmt_short_time(last_seen))}</span>'
                 if last_seen else ""
             )
+            detail = str(entry.get("detail") or "").strip()
+            detail_html = (
+                f'<div class="srn-item-detail">具体：{_esc(detail)}</div>'
+                if detail else ""
+            )
             item_rows.append(
                 f'<div class="srn-item{extra_cls}">'
                 f'{site_html}{new_html}'
                 f'<span class="srn-item-title">{_esc(title)}</span>'
                 f'{reason_html}{time_html}'
+                f'{detail_html}'
                 '</div>'
             )
 
