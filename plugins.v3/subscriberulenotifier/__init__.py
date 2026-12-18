@@ -847,7 +847,7 @@ class SubscribeRuleNotifier(_PluginBase):
     # 插件图标
     plugin_icon = "QQ_A.png"
     # 插件版本
-    plugin_version = "1.2.0"
+    plugin_version = "1.2.1"
     # 插件作者
     plugin_author = "BigRiceFrog"
     # 作者主页
@@ -1063,7 +1063,10 @@ class SubscribeRuleNotifier(_PluginBase):
     def _load_rule_context(self, subscribe: Any) -> Tuple[List[str], List[Dict[str, Any]]]:
         """读取当前订阅生效的规则组名称列表以及全部用户过滤规则组配置。"""
         try:
-            from app.db.systemconfig_oper import SystemConfigOper
+            try:
+                from app.db.oper.systemconfig import SystemConfigOper
+            except Exception:
+                from app.db.systemconfig_oper import SystemConfigOper
             from app.schemas.types import SystemConfigKey
 
             sys_cfg = SystemConfigOper()
@@ -1080,8 +1083,41 @@ class SubscribeRuleNotifier(_PluginBase):
             all_groups = [g for g in (all_raw or []) if isinstance(g, dict)]
             return [str(x) for x in active if x], all_groups
         except Exception as error:
-            logger.debug(f"{self.LOG_TAG}读取规则组配置失败：{error}")
+            logger.warning(f"{self.LOG_TAG}读取规则组配置失败：{error}")
             return [], []
+
+    def _eval_single_rule(self, fm: Any, group: Dict[str, Any], token: str, probe: Any) -> Optional[bool]:
+        """评估单个规则词是否命中（True=命中，False=未命中，None=无法判定）。"""
+        group_def = dict(group)
+        group_def["rule_string"] = token
+        # 优先走 FilterModule 同源的 Rust 加速接口
+        try:
+            from app.modules.filter import rust_accel
+
+            res = rust_accel.filter_torrents(
+                groups=[group_def],
+                torrent_list=[probe],
+                rule_set=getattr(fm, "rule_set", None),
+                mediainfo=None,
+                metainfo_options=None,
+            )
+            if res is not None:
+                if isinstance(res, tuple) and len(res) == 2:
+                    orders = res[0]
+                else:
+                    orders = res
+                return bool(orders)
+        except Exception:
+            pass
+        # 回退到 FilterModule 内部 Python 过滤实现
+        py_filter = getattr(fm, "_FilterModule__filter_torrents_with_python", None)
+        if callable(py_filter):
+            try:
+                passed = py_filter(groups=[group_def], torrent_list=[probe], mediainfo=None)
+                return bool(passed)
+            except Exception:
+                return None
+        return None
 
     def _diagnose_rule_rejection(
         self,
@@ -1089,34 +1125,41 @@ class SubscribeRuleNotifier(_PluginBase):
         active_groups: List[str],
         all_groups: List[Dict[str, Any]],
     ) -> str:
-        """零额外搜索地用 FilterModule 对单条被拦截种子逐条比对规则，定位具体未命中项。"""
-        if not active_groups or not all_groups or torrent is None:
+        """零额外搜索地复用 MoviePilot FilterModule 对单条被拦截种子逐条比对规则。"""
+        if not active_groups or torrent is None:
             return ""
         try:
+            import copy
             from app.modules.filter import FilterModule
 
             fm = FilterModule()
-            group_map = {str(g.get("name") or ""): g for g in all_groups}
+            group_map = {str(g.get("name") or ""): g for g in (all_groups or [])}
+            probe = copy.copy(torrent)
             notes: List[str] = []
             for gname in active_groups:
+                # 先用官方 filter_torrents(rule_groups=[gname], ...) 确认是否是该规则组拦下的
+                try:
+                    group_passed = fm.filter_torrents(rule_groups=[gname], torrent_list=[probe])
+                except Exception as group_err:
+                    logger.warning(f"{self.LOG_TAG}规则组「{gname}」诊断调用失败：{group_err}")
+                    continue
+                if group_passed:
+                    continue
+
                 group = group_map.get(gname)
-                if not group:
+                rule_string = str((group or {}).get("rule_string") or "").strip()
+                if not group or not rule_string:
+                    notes.append(f"未通过规则组「{gname}」")
                     continue
-                rule_string = str(group.get("rule_string") or "").strip()
-                if not rule_string:
-                    continue
+
                 failed_tiers: List[str] = []
-                # MoviePilot 规则字符串按 `>` 划分优先级档位，同档位内按 `&` 组合（与关系）
                 tiers = [t.strip() for t in rule_string.split(">") if t.strip()]
                 for tier in tiers:
                     tokens = [tok.strip() for tok in tier.split("&") if tok.strip()]
                     missed: List[str] = []
                     for tok in tokens:
-                        try:
-                            passed = fm.filter_torrents(rule_string=tok, torrent_list=[torrent])
-                        except Exception:
-                            passed = None
-                        if passed == []:
+                        ok = self._eval_single_rule(fm, group, tok, copy.copy(torrent))
+                        if ok is False:
                             missed.append(tok)
                     if missed:
                         failed_tiers.append(" & ".join(missed[:4]))
@@ -1127,10 +1170,12 @@ class SubscribeRuleNotifier(_PluginBase):
                     if len(tiers) > 2:
                         summary += f"（共 {len(tiers)} 档）"
                     notes.append(f"规则组「{gname}」未命中：{summary}")
+                else:
+                    notes.append(f"未通过规则组「{gname}」")
             text = "；".join(notes)
-            return text[:160] + ("…" if len(text) > 160 else "")
+            return text[:180] + ("…" if len(text) > 180 else "")
         except Exception as error:
-            logger.debug(f"{self.LOG_TAG}规则诊断失败：{error}")
+            logger.warning(f"{self.LOG_TAG}规则诊断失败：{error}")
             return ""
 
     def _reason_enabled(self, reason: str) -> bool:
