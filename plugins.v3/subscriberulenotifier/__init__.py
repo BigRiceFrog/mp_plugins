@@ -873,7 +873,7 @@ class SubscribeRuleNotifier(_PluginBase):
     # 插件图标
     plugin_icon = "QQ_A.png"
     # 插件版本
-    plugin_version = "1.2.7"
+    plugin_version = "1.2.8"
     # 插件作者
     plugin_author = "BigRiceFrog"
     # 作者主页
@@ -1015,6 +1015,7 @@ class SubscribeRuleNotifier(_PluginBase):
 
         rule_groups = None
         all_groups = None
+        custom_rules = None
         rejected = []
         for resource in self._detail_resources(snapshot):
             if str(resource.get("decision")) != "rejected":
@@ -1032,8 +1033,10 @@ class SubscribeRuleNotifier(_PluginBase):
             if reason == REASON_RULE and torrent_obj is not None:
                 if rule_groups is None:
                     rule_groups, all_groups = self._load_rule_context(subscribe)
+                    custom_rules = self._load_custom_rules()
                 detail = self._diagnose_rule_rejection(
-                    torrent_obj, rule_groups, all_groups, subscribe=subscribe
+                    torrent_obj, rule_groups, all_groups,
+                    subscribe=subscribe, custom_rules=custom_rules,
                 )
             rejected.append({
                 "id": resource_id,
@@ -1171,9 +1174,53 @@ class SubscribeRuleNotifier(_PluginBase):
             return "电影"
         return raw
 
+    def _load_custom_rules(self) -> Dict[str, Dict[str, Any]]:
+        """读取用户自定义过滤规则（id -> 规则字典），用于将 RULE1/RULE2 等 ID 映射为规则名称与体积范围。"""
+        try:
+            try:
+                from app.db.oper.systemconfig import SystemConfigOper
+            except Exception:
+                from app.db.systemconfig_oper import SystemConfigOper
+            from app.schemas.types import SystemConfigKey
+
+            key = getattr(SystemConfigKey, "CustomFilterRules", None)
+            if key is None:
+                return {}
+            raw = SystemConfigOper().get(key)
+            if not isinstance(raw, (list, tuple)):
+                return {}
+            result: Dict[str, Dict[str, Any]] = {}
+            for item in raw:
+                if isinstance(item, dict) and item.get("id"):
+                    result[str(item["id"]).strip().upper()] = item
+            return result
+        except Exception as error:
+            logger.debug(f"{self.LOG_TAG}读取自定义过滤规则失败：{error}")
+            return {}
+
     @staticmethod
-    def _human_rule_token(token: str) -> str:
-        """给常见内置规则代号补充中文说明，自定义规则保持原样。"""
+    def _fmt_size(size_bytes: Any) -> str:
+        """把种子字节大小格式化为易读字符串（GB/MB）。"""
+        try:
+            num = float(size_bytes or 0)
+        except (TypeError, ValueError):
+            return ""
+        if num <= 0:
+            return ""
+        if num >= 1024 ** 3:
+            return f"{num / (1024 ** 3):.1f}GB"
+        if num >= 1024 ** 2:
+            return f"{num / (1024 ** 2):.0f}MB"
+        return f"{num / 1024:.0f}KB"
+
+    @classmethod
+    def _human_rule_token(
+        cls,
+        token: str,
+        custom_rules: Optional[Dict[str, Dict[str, Any]]] = None,
+        torrent: Any = None,
+    ) -> str:
+        """给内置规则补充中文说明，并将自定义规则 ID 映射为规则名称（体积规则附带当前资源大小）。"""
         labels = {
             "FREE": "免费(FREE)",
             "CNSUB": "中字(CNSUB)",
@@ -1189,7 +1236,28 @@ class SubscribeRuleNotifier(_PluginBase):
             "!TS": "非TS(!TS)",
         }
         tok = token.strip()
-        return labels.get(tok.upper(), tok)
+        upper = tok.upper()
+        if upper in labels:
+            return labels[upper]
+
+        neg = tok.startswith("!")
+        core = tok[1:].strip() if neg else tok
+        rule = (custom_rules or {}).get(core.upper())
+        if isinstance(rule, dict):
+            name = str(rule.get("name") or core).strip()
+            prefix = f"非「{name}」" if neg else name
+            size_range = str(rule.get("size_range") or "").strip()
+            size_str = cls._fmt_size(getattr(torrent, "size", None)) if torrent is not None else ""
+            is_size_rule = bool(size_range) or any(
+                kw in name.lower() for kw in ("体积", "大小", "size", "gb", "mb")
+            )
+            if is_size_rule and size_str:
+                if size_range:
+                    unit = "" if any(u in size_range.upper() for u in ("G", "M", "K")) else "GB"
+                    return f"{prefix}（当前{size_str}，限{size_range}{unit}）"
+                return f"{prefix}（当前{size_str}）"
+            return prefix
+        return tok
 
     def _eval_rule_expr(self, fm: Any, group: Dict[str, Any], expr: str, torrent: Any) -> Optional[bool]:
         """评估单条规则表达式（兼容外层括号及 `|` 或运算分支）。"""
@@ -1247,6 +1315,7 @@ class SubscribeRuleNotifier(_PluginBase):
         active_groups: List[str],
         all_groups: List[Dict[str, Any]],
         subscribe: Any = None,
+        custom_rules: Optional[Dict[str, Dict[str, Any]]] = None,
     ) -> str:
         """零额外搜索地复用 MoviePilot FilterModule，按媒体类型过滤规则组并定位最接近档位的缺失条件。"""
         if not active_groups or torrent is None:
@@ -1299,7 +1368,7 @@ class SubscribeRuleNotifier(_PluginBase):
                     for tok in tokens:
                         ok = self._eval_rule_expr(fm, group, tok, torrent)
                         if ok is False:
-                            missed.append(self._human_rule_token(tok))
+                            missed.append(self._human_rule_token(tok, custom_rules=custom_rules, torrent=torrent))
                     if missed:
                         tier_misses.append((idx, missed))
 
