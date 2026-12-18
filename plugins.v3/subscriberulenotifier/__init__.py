@@ -818,6 +818,7 @@ def _wrap_resource(original):
         return result
 
     wrapper.__srn_res_wrapped__ = True
+    wrapper.__srn_res_ver__ = 2
     wrapper.__wrapped__ = original
     return wrapper
 
@@ -838,9 +839,10 @@ def _install_runtime_patch() -> bool:
             SubscriptionActivityService._finish_run = staticmethod(_wrap_finish(current_finish))
             logger.info("【订阅规则拦截提醒】运行时钩子已就绪")
         current_resource = getattr(SubscriptionActivityRun, "resource", None)
-        if current_resource is not None and not getattr(current_resource, "__srn_res_wrapped__", False):
-            SubscriptionActivityRun.resource = _wrap_resource(current_resource)
-            logger.info("【订阅规则拦截提醒】规则诊断钩子已就绪")
+        if current_resource is not None and getattr(current_resource, "__srn_res_ver__", 0) < 2:
+            raw_resource = getattr(current_resource, "__wrapped__", current_resource)
+            SubscriptionActivityRun.resource = _wrap_resource(raw_resource)
+            logger.info("【订阅规则拦截提醒】规则诊断钩子已就绪 (v2)")
         return True
 
 
@@ -852,7 +854,7 @@ class SubscribeRuleNotifier(_PluginBase):
     # 插件图标
     plugin_icon = "QQ_A.png"
     # 插件版本
-    plugin_version = "1.2.2"
+    plugin_version = "1.2.3"
     # 插件作者
     plugin_author = "BigRiceFrog"
     # 作者主页
