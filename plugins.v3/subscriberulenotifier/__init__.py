@@ -873,7 +873,7 @@ class SubscribeRuleNotifier(_PluginBase):
     # 插件图标
     plugin_icon = "QQ_A.png"
     # 插件版本
-    plugin_version = "1.2.12"
+    plugin_version = "1.2.13"
     # 插件作者
     plugin_author = "BigRiceFrog"
     # 作者主页
@@ -1458,6 +1458,21 @@ class SubscribeRuleNotifier(_PluginBase):
                 if rule.get("downloadvolumefactor") not in (None, ""):
                     facts.append(f"促销{getattr(torrent, 'downloadvolumefactor', None)}")
                 if facts:
+                    ep_dbg = 1
+                    try:
+                        from app.core.metainfo import MetaInfo
+                        _m = MetaInfo(title=str(getattr(torrent, "title", "") or ""), subtitle=str(getattr(torrent, "description", "") or ""))
+                        ep_dbg = getattr(_m, "total_episode", None)
+                    except Exception as _e:
+                        ep_dbg = f"err:{_e}"
+                    logger.info(
+                        f"【订阅规则拦截提醒】规则未命中详情[{core}]："
+                        f"rule={rule} | size={getattr(torrent, 'size', None)} | "
+                        f"seeders={getattr(torrent, 'seeders', None)} | "
+                        f"pubdate={getattr(torrent, 'pubdate', None)} | "
+                        f"dlv={getattr(torrent, 'downloadvolumefactor', None)} | "
+                        f"ep={ep_dbg} | desc={str(getattr(torrent, 'description', '') or '')[:60]}"
+                    )
                     return f"{prefix}（{'；'.join(facts)}）"
             return prefix
         return tok
