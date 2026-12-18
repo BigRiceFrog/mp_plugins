@@ -792,20 +792,24 @@ def _wrap_finish(original):
     return wrapper
 
 
+def _shared_cache(activity_class: Any) -> Tuple[Dict[int, Dict[str, Any]], Dict[str, Tuple[float, Any]], Any]:
+    """把种子缓存挂在宿主类共享状态字典上，避免插件热重载后新旧模块各自持有不同字典。"""
+    state = getattr(activity_class, _STATE_ATTR, None)
+    if not isinstance(state, dict):
+        state = {"instance": None}
+        setattr(activity_class, _STATE_ATTR, state)
+    by_run = state.setdefault("torrent_cache", {})
+    by_key = state.setdefault("torrent_by_key", {})
+    lock = state.setdefault("cache_lock", threading.Lock())
+    return by_run, by_key, lock
+
+
 def _wrap_resource(original):
     """包装订阅活动 resource()，零额外搜索地在内存中暂存被优先级规则拦截的种子对象。"""
 
     def wrapper(run, context, decision, reason=None):
-        global _RES_LOGGED
         result = original(run, context, decision, reason)
         try:
-            active_inst = _active_instance(type(run))
-            if not _RES_LOGGED:
-                _RES_LOGGED = True
-                logger.info(
-                    f"【订阅规则拦截提醒】诊断钩子首次触发："
-                    f"type={type(run).__name__}, decision={decision!r}, reason={reason!r}, active={active_inst is not None}"
-                )
             if str(decision) == "rejected" and str(reason or "") == REASON_RULE:
                 torrent = getattr(context, "torrent_info", context)
                 site_id = getattr(torrent, "site", None)
@@ -814,25 +818,26 @@ def _wrap_resource(original):
                 key = hashlib.sha256(f"{site_id}:{tid}".encode()).hexdigest()[:32]
                 now = time.time()
                 run_id = id(run)
-                with _TORRENT_CACHE_LOCK:
-                    if len(_TORRENT_CACHE) > 50 and run_id not in _TORRENT_CACHE:
-                        _TORRENT_CACHE.pop(next(iter(_TORRENT_CACHE)), None)
-                    cache = _TORRENT_CACHE.setdefault(run_id, {})
+                by_run, by_key, lock = _shared_cache(type(run))
+                with lock:
+                    if len(by_run) > 50 and run_id not in by_run:
+                        by_run.pop(next(iter(by_run)), None)
+                    cache = by_run.setdefault(run_id, {})
                     if len(cache) < 200:
                         cache[key] = torrent
-                    if len(_TORRENT_BY_KEY) > 300:
+                    if len(by_key) > 300:
                         cutoff = now - 600
-                        for old_k in [k for k, (ts, _) in list(_TORRENT_BY_KEY.items()) if ts < cutoff]:
-                            _TORRENT_BY_KEY.pop(old_k, None)
-                        if len(_TORRENT_BY_KEY) > 300:
-                            _TORRENT_BY_KEY.pop(next(iter(_TORRENT_BY_KEY)), None)
-                    _TORRENT_BY_KEY[key] = (now, torrent)
+                        for old_k in [k for k, (ts, _) in list(by_key.items()) if ts < cutoff]:
+                            by_key.pop(old_k, None)
+                        if len(by_key) > 300:
+                            by_key.pop(next(iter(by_key)), None)
+                    by_key[key] = (now, torrent)
         except Exception as err:
             logger.warning(f"【订阅规则拦截提醒】暂存被拦截种子失败：{err}")
         return result
 
     wrapper.__srn_res_wrapped__ = True
-    wrapper.__srn_res_ver__ = 3
+    wrapper.__srn_res_ver__ = 4
     wrapper.__wrapped__ = original
     return wrapper
 
@@ -853,10 +858,10 @@ def _install_runtime_patch() -> bool:
             SubscriptionActivityService._finish_run = staticmethod(_wrap_finish(current_finish))
             logger.info("【订阅规则拦截提醒】运行时钩子已就绪")
         current_resource = getattr(SubscriptionActivityRun, "resource", None)
-        if current_resource is not None and getattr(current_resource, "__srn_res_ver__", 0) < 3:
+        if current_resource is not None and getattr(current_resource, "__srn_res_ver__", 0) < 4:
             raw_resource = getattr(current_resource, "__wrapped__", current_resource)
             SubscriptionActivityRun.resource = _wrap_resource(raw_resource)
-            logger.info("【订阅规则拦截提醒】规则诊断钩子已就绪 (v3)")
+            logger.info("【订阅规则拦截提醒】规则诊断钩子已就绪 (v4)")
         return True
 
 
@@ -868,7 +873,7 @@ class SubscribeRuleNotifier(_PluginBase):
     # 插件图标
     plugin_icon = "QQ_A.png"
     # 插件版本
-    plugin_version = "1.2.5"
+    plugin_version = "1.2.6"
     # 插件作者
     plugin_author = "BigRiceFrog"
     # 作者主页
@@ -1003,9 +1008,10 @@ class SubscribeRuleNotifier(_PluginBase):
         ):
             return
 
-        with _TORRENT_CACHE_LOCK:
-            cached_torrents = _TORRENT_CACHE.pop(id(run), None) or {}
-            by_key_snapshot = dict(_TORRENT_BY_KEY)
+        by_run, by_key, cache_lock = _shared_cache(type(run))
+        with cache_lock:
+            cached_torrents = by_run.pop(id(run), None) or {}
+            by_key_snapshot = dict(by_key)
 
         rule_groups = None
         all_groups = None
