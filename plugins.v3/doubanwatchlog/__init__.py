@@ -48,7 +48,7 @@ class DouBanWatchLog(_PluginBase):
     # 插件图标
     plugin_icon = "douban.png"
     # 插件版本
-    plugin_version = "1.1.9"
+    plugin_version = "1.2.0"
     # 插件作者
     plugin_author = "BigRiceFrog"
     # 作者主页
@@ -385,22 +385,171 @@ class DouBanWatchLog(_PluginBase):
             return None
         return title, season_id, episode_id
 
+    @staticmethod
+    def _event_item(event_info: WebhookEventInfo) -> Dict:
+        """取 Webhook 原始报文里的 Item 对象。"""
+        raw = event_info.json_object or {}
+        item = raw.get("Item") if isinstance(raw.get("Item"), dict) else {}
+        return item
+
+    @staticmethod
+    def _series_provider_tmdb_id(event_info: WebhookEventInfo) -> Optional[str]:
+        """
+        Jellyfin 剧集事件的 Provider_tmdb 是单集 ID，不能当剧集 ID 用；
+        SeriesProviderIds.Tmdb 才是剧集级身份。兼容常见模板的扁平写法。
+        """
+        raw = event_info.json_object or {}
+        item = raw.get("Item") if isinstance(raw.get("Item"), dict) else {}
+        for scope in (item, raw):
+            providers = (scope.get("SeriesProviderIds")
+                         or scope.get("seriesProviderIds")
+                         or scope.get("series_provider_ids"))
+            if isinstance(providers, dict):
+                for key in ("Tmdb", "tmdb", "TMDB"):
+                    if providers.get(key):
+                        return str(providers[key])
+            for key in ("SeriesProviderTmdb", "SeriesProvider_tmdb",
+                        "SeriesTmdbId", "SeriesTMDBId"):
+                if scope.get(key):
+                    return str(scope[key])
+        return None
+
+    @staticmethod
+    def _event_episode_number(event_info: WebhookEventInfo) -> Optional[int]:
+        item = DouBanWatchLog._event_item(event_info)
+        value = event_info.episode_id if event_info.episode_id is not None else item.get("IndexNumber")
+        try:
+            return int(value) if value is not None and str(value).isdigit() else None
+        except (TypeError, ValueError):
+            return None
+
+    @staticmethod
+    def _event_series_year(event_info: WebhookEventInfo) -> Optional[str]:
+        """只读剧集级年份，避免用单集制作年份误判母剧。"""
+        item = DouBanWatchLog._event_item(event_info)
+        for key in ("SeriesPremiereDate", "SeriesProductionYear", "SeriesYear"):
+            value = item.get(key)
+            if value:
+                match = re.search(r"(?:19|20)\d{2}", str(value))
+                if match:
+                    return match.group(0)
+        return None
+
+    def _tv_media_matches(self, mediainfo: Optional[MediaInfo], title: str, season_id: int,
+                          episode_id: Optional[int] = None,
+                          event_info: Optional[WebhookEventInfo] = None) -> bool:
+        """校验识别结果确实是事件里的这部剧这一季，避免同名条目串台。"""
+        if not mediainfo or mediainfo.type != MediaType.TV:
+            return False
+        target = self._normalize_media_name(title)
+        if not target:
+            return False
+        names = [getattr(mediainfo, "title", ""), getattr(mediainfo, "original_title", ""),
+                 getattr(mediainfo, "original_name", ""), getattr(mediainfo, "en_title", "")]
+        names.extend(getattr(mediainfo, "names", None) or [])
+        normalized = [self._normalize_media_name(name) for name in names if name]
+        if not any(name == target or (len(name) >= 2 and len(target) >= 2
+                                      and (name in target or target in name)) for name in normalized):
+            return False
+        seasons = getattr(mediainfo, "seasons", {}) or {}
+        episodes = seasons.get(season_id) or seasons.get(str(season_id)) or []
+        # 例：《信号》第1季第10集曾被识别成只有 8 集的印度剧，这里直接否决
+        if episodes and episode_id and episode_id > len(episodes):
+            return False
+        expected_year = self._event_series_year(event_info) if event_info else None
+        if expected_year and mediainfo.year:
+            try:
+                if abs(int(mediainfo.year) - int(expected_year)) > 1:
+                    return False
+            except (TypeError, ValueError):
+                pass
+        return True
+
+    def _search_tv_media_ids(self, title: str, meta: MetaInfo) -> List[str]:
+        """按中文标题精确搜索同名剧集，返回可用于精确定位的 TMDB ID。"""
+        chain = getattr(self, "_media_chain", None) or MediaChain()
+        try:
+            results = chain.search_medias(meta=meta, media_source=MediaSource.TMDB) or []
+        except Exception as err:
+            logger.debug(f"按标题搜索剧集失败 {title}：{err}")
+            return []
+        compact = self._normalize_media_name(title)
+        ids: List[str] = []
+        for result in results:
+            if self._field(result, "type") != MediaType.TV:
+                continue
+            names = [self._field(result, field) for field in
+                     ("title", "original_title", "original_name", "en_title", "name")]
+            names.extend(self._field(result, "names") or [])
+            if not any(self._normalize_media_name(name) == compact for name in names if name):
+                continue
+            media_id = self._field(result, "media_id", "tmdb_id", "id")
+            if media_id:
+                ids.append(str(media_id))
+        return list(dict.fromkeys(ids))
+
     def _resolve_tv_media(self, title: str, season_id: int, event_info: WebhookEventInfo) -> Optional[MediaInfo]:
+        """
+        Jellyfin 剧集事件的 Provider_tmdb 指向单集，必须改读 SeriesProviderIds.Tmdb；
+        即使拿到剧集 ID 也校验标题/季集数/剧集年份，识别结果不可靠时不返回，
+        避免《信号》被同名印度剧顶掉海报。
+        """
         tmdb_id = event_info.tmdb_id
-        # Jellyfin 剧集事件的 Provider_tmdb 指向单集，用它查剧集必然 404，
-        # 直接按标题识别；Emby 已通过 SeriesId 补查剧集身份，media_id 是剧集 ID，可继续使用。
         if event_info.channel == "jellyfin":
-            tmdb_id = None
+            tmdb_id = self._series_provider_tmdb_id(event_info)
+            if not tmdb_id:
+                logger.debug(
+                    f"Jellyfin 事件未提供 SeriesProviderIds.Tmdb，忽略单集级 "
+                    f"media_id={event_info.media_id}，改用标题精确搜索"
+                )
 
         meta = MetaInfo(title)
         meta.begin_season = season_id
         meta.type = MediaType("电视剧")
-        mediainfo = self._recognize_media(meta, tmdb_id)
+        episode_id = self._event_episode_number(event_info)
+        mediainfo = None
+
+        if tmdb_id:
+            named = self._recognize_media(meta, tmdb_id)
+            if named and self._tv_media_matches(named, title, season_id, episode_id, event_info):
+                mediainfo = named
+            elif named:
+                logger.warn(
+                    f"事件提供的剧集 TMDB {tmdb_id} 与 {title} 第{season_id}季不匹配"
+                    f"（识别为《{named.title}》{named.year}），改用标题精确搜索校正"
+                )
+
         if not mediainfo:
-            logger.warn(f'标题：{title}，tmdbid：{tmdb_id}，指定tmdbid未识别到媒体信息，尝试仅使用标题识别')
-            mediainfo = self._recognize_media(meta, None)
-            if not mediainfo:
-                logger.error('仍然未识别到媒体信息，请检查TMDB网络连接...')
+            matched = {}
+            for candidate_id in self._search_tv_media_ids(title, meta):
+                try:
+                    candidate = self._recognize_media(meta, candidate_id)
+                except Exception as err:
+                    logger.debug(f"标题候选 TMDB {candidate_id} 识别失败：{err}")
+                    continue
+                if candidate and self._tv_media_matches(candidate, title, season_id, episode_id, event_info):
+                    matched[candidate_id] = candidate
+            if len(matched) == 1:
+                candidate_id, mediainfo = next(iter(matched.items()))
+                logger.info(f"{title} 第{season_id}季按标题精确搜索校正为 TMDB {candidate_id}")
+            elif len(matched) > 1:
+                logger.warn(
+                    f"{title} 第{season_id}季标题命中多个同名剧集 {list(matched)}，"
+                    f"无法唯一确认，跳过媒体识别以免写错海报"
+                )
+                return None
+
+        if not mediainfo:
+            fallback = self._recognize_media(meta, None)
+            if fallback and self._tv_media_matches(fallback, title, season_id, episode_id, event_info):
+                mediainfo = fallback
+            elif fallback:
+                logger.warn(
+                    f"{title} 第{season_id}季标题识别结果《{fallback.title}》"
+                    f"(TMDB {self._field(fallback, 'media_id', 'tmdb_id')}) 与事件不匹配，已忽略"
+                )
+            else:
+                logger.error('未识别到可靠的媒体信息，请检查 TMDB 网络连接或媒体服务器刮削信息')
         return mediainfo
 
     def _resolve_movie_media(self, title: str, event_info: WebhookEventInfo) -> Optional[MediaInfo]:
@@ -423,11 +572,14 @@ class DouBanWatchLog(_PluginBase):
             return
         if mediainfo is None:
             mediainfo = self._resolve_tv_media(title, season_id, event_info)
-            if not mediainfo:
-                self._retry_pending(processed_items)
-                return
+        if not mediainfo:
+            # 识别不可靠时仍同步豆瓣状态，只是不写海报，避免同名剧集串台
+            logger.warn(f"{key} 未确认可靠的 TMDB 媒体，本次同步不更新海报")
         logger.info(f"{key} 第{season_id}季 第{episode_id}集 → {action}")
-        sync_ret = self._sync_to_douban(key, status, event_info.item_type, processed_items, mediainfo.poster_path)
+        sync_ret = self._sync_to_douban(
+            key, status, event_info.item_type, processed_items,
+            mediainfo.poster_path if mediainfo else "",
+        )
         if sync_ret is not None:
             self._retry_pending(processed_items, exclude=key)
 
@@ -444,12 +596,11 @@ class DouBanWatchLog(_PluginBase):
             return
 
         mediainfo = self._resolve_tv_media(title, season_id, event_info)
-        if not mediainfo:
-            self._retry_pending(processed_items)
-            return
-
-        episodes = mediainfo.seasons.get(season_id, []) or []
+        episodes = (mediainfo.seasons.get(season_id, []) if mediainfo else []) or []
         total = len(episodes)
+        if not mediainfo:
+            # 看不完的场景以事件本身为准；没确认媒体就不再写海报
+            logger.warn(f"{title} 未确认可靠的 TMDB 媒体，按已看完事件同步状态，本次不更新海报")
 
         title = self.format_title(title, season_id)
 
@@ -457,9 +608,12 @@ class DouBanWatchLog(_PluginBase):
             status = "do"
             action = "第1集标记为在看"
         elif total and episode_id >= total:
-            # 集数未知时不能判定为最后一集，避免把中间集标成看过
             status = "collect"
             action = f"最后一集（共{total}集）标记为看过"
+        elif not total:
+            # 能走到这里说明事件已判定「看完」，集数未知时按事件本身记看过
+            status = "collect"
+            action = "已看完（TMDB 集数未知）标记为看过"
         else:
             status = "do"
             action = "标记为在看"
@@ -469,7 +623,10 @@ class DouBanWatchLog(_PluginBase):
             return
 
         logger.info(f"{title} 第{season_id}季 第{episode_id}集 → {action}")
-        sync_ret = self._sync_to_douban(title, status, event_info.item_type, processed_items, mediainfo.poster_path)
+        sync_ret = self._sync_to_douban(
+            title, status, event_info.item_type, processed_items,
+            mediainfo.poster_path if mediainfo else "",
+        )
         if sync_ret is not None:
             self._retry_pending(processed_items, exclude=title)
 
@@ -1263,10 +1420,11 @@ class DouBanWatchLog(_PluginBase):
             if not subject_id:
                 continue
             if not val.get('poster_path', ''):
-                meta = MetaInfo(val.get("subject_name") or key)
-                meta.type = MediaType("电视剧" if not val.get("type", '') else val.get("type"))
-                # 识别媒体信息
-                mediainfo: MediaInfo = MediaChain().recognize_media(meta=meta, mtype=meta.type, cache=True)
+                # 剧集走安全识别，避免《信号》这类同名条目补出错误海报
+                mediainfo: MediaInfo = self._recognize_saved_media(
+                    val.get("subject_name") or key,
+                    "电视剧" if not val.get("type", '') else val.get("type"),
+                )
                 if mediainfo and mediainfo.poster_path:
                     poster_path = mediainfo.poster_path
                 else:
@@ -1628,6 +1786,23 @@ class DouBanWatchLog(_PluginBase):
         logger.info(f"{title} 已手动标记为看过")
         return schemas.Response(success=True, data={"status": "collect", "timestamp": now})
 
+    def _recognize_saved_media(self, name: str, media_type: str) -> Optional[MediaInfo]:
+        """给已存记录补识别：剧集必须精确搜索且唯一命中，避免同名条目串台。"""
+        meta = MetaInfo(name)
+        meta.type = MediaType(media_type or "电影")
+        if meta.type != MediaType.TV:
+            return MediaChain().recognize_media(meta=meta, mtype=meta.type, cache=True)
+        matched = {}
+        for media_id in self._search_tv_media_ids(name, meta):
+            candidate = self._recognize_media(meta, media_id)
+            if candidate and candidate.type == MediaType.TV and candidate.poster_path:
+                matched[media_id] = candidate
+        if len(matched) == 1:
+            return next(iter(matched.values()))
+        if len(matched) > 1:
+            logger.debug(f"{name} 补识别跳过：同名剧集命中多个 TMDB 条目 {list(matched)}")
+        return None
+
     def _recover_poster(self, title: str, value: Dict[str, Any], data: Dict) -> str:
         """旧记录缺海报时补识别一次并写回；失败按天节流，避免每次请求都去识别。"""
         if value.get("poster_path"):
@@ -1636,9 +1811,9 @@ class DouBanWatchLog(_PluginBase):
         if retry_at and (datetime.now() - retry_at).total_seconds() < 86400:
             return ""
         try:
-            meta = MetaInfo(value.get("subject_name") or title)
-            meta.type = MediaType(value.get("type") or "电影")
-            mediainfo: MediaInfo = MediaChain().recognize_media(meta=meta, mtype=meta.type, cache=True)
+            mediainfo = self._recognize_saved_media(
+                value.get("subject_name") or title, value.get("type") or "电影"
+            )
             if mediainfo and mediainfo.poster_path:
                 value["poster_path"] = mediainfo.poster_path
                 value.pop("poster_retry", None)

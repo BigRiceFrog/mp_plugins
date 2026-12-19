@@ -37,6 +37,7 @@
   - `PlaybackStop`：计算最终进度
 - `Send All Properties` 必须勾选，Template 留空，Content-Type 填 `application/json`（不能带空格或 Tab，否则会抛 `FormatException`）。
 - 插件只读 JSON body，`source` 字段需与 MoviePilot 里该服务器实例名**大小写一致**（例如 `Jellyfin`）。
+- v1.2.0 起剧集海报使用 `SeriesProviderIds.Tmdb` 剧集级 ID 定位，并校验剧名/季集数/年份；同名剧无法唯一确认时只同步状态、不写海报，避免《信号》误命中同名印度剧。
 
 **Emby（通知 → 用户）**
 

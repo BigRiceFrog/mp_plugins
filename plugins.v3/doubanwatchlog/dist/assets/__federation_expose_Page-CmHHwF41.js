@@ -71,9 +71,12 @@ const _sfc_main = {
   api: { type: Object, default: () => ({}) },
   pluginId: { type: String, default: 'DouBanWatchLog' },
 },
-  setup(__props) {
+  emits: ['action', 'switch', 'close'],
+  setup(__props, { emit: __emit }) {
 
 const props = __props;
+
+const emit = __emit;
 
 const RATING_LABELS = {
   1: '很差',
@@ -302,11 +305,11 @@ return (_ctx, _cache) => {
 
   return (_openBlock(), _createBlock(_component_VContainer, {
     fluid: "",
-    class: "pa-4"
+    class: "pa-4 pb-16"
   }, {
     default: _withCtx(() => [
       _createElementVNode("div", _hoisted_1, [
-        _cache[9] || (_cache[9] = _createElementVNode("div", { class: "text-h6 mr-1" }, "豆瓣档案", -1)),
+        _cache[10] || (_cache[10] = _createElementVNode("div", { class: "text-h6 mr-1" }, "豆瓣档案", -1)),
         _createVNode(_component_VChip, {
           color: unrated.value ? 'warning' : 'success',
           variant: filterMode.value === 'unrated' ? 'flat' : 'tonal',
@@ -360,7 +363,7 @@ return (_ctx, _cache) => {
               class: "filter-chip",
               onClick: _cache[2] || (_cache[2] = $event => (filterMode.value = 'all'))
             }, {
-              default: _withCtx(() => [...(_cache[10] || (_cache[10] = [
+              default: _withCtx(() => [...(_cache[11] || (_cache[11] = [
                 _createTextVNode(" 全部 ", -1)
               ]))]),
               _: 1
@@ -372,7 +375,7 @@ return (_ctx, _cache) => {
               class: "filter-chip",
               onClick: _cache[3] || (_cache[3] = $event => (filterMode.value = 'do'))
             }, {
-              default: _withCtx(() => [...(_cache[11] || (_cache[11] = [
+              default: _withCtx(() => [...(_cache[12] || (_cache[12] = [
                 _createTextVNode(" 在看 ", -1)
               ]))]),
               _: 1
@@ -384,7 +387,7 @@ return (_ctx, _cache) => {
               class: "filter-chip",
               onClick: _cache[4] || (_cache[4] = $event => (filterMode.value = 'collect'))
             }, {
-              default: _withCtx(() => [...(_cache[12] || (_cache[12] = [
+              default: _withCtx(() => [...(_cache[13] || (_cache[13] = [
                 _createTextVNode(" 看过 ", -1)
               ]))]),
               _: 1
@@ -396,7 +399,7 @@ return (_ctx, _cache) => {
               class: "filter-chip",
               onClick: _cache[5] || (_cache[5] = $event => (filterMode.value = 'unrated'))
             }, {
-              default: _withCtx(() => [...(_cache[13] || (_cache[13] = [
+              default: _withCtx(() => [...(_cache[14] || (_cache[14] = [
                 _createTextVNode(" 待打分 ", -1)
               ]))]),
               _: 1
@@ -418,7 +421,7 @@ return (_ctx, _cache) => {
               size: "40",
               class: "mb-2 opacity-50"
             }),
-            _cache[14] || (_cache[14] = _createElementVNode("div", null, "还没记录。看完的剧集或电影会自动出现在这里。", -1))
+            _cache[15] || (_cache[15] = _createElementVNode("div", null, "还没记录。看完的剧集或电影会自动出现在这里。", -1))
           ]))
         : (!loading.value && !filteredGroups.value.length)
           ? (_openBlock(), _createElementBlock("div", _hoisted_4, [
@@ -427,7 +430,7 @@ return (_ctx, _cache) => {
                 size: "32",
                 class: "mb-2 opacity-50"
               }),
-              _cache[16] || (_cache[16] = _createElementVNode("div", null, "当前筛选条件下没有匹配的条目", -1)),
+              _cache[17] || (_cache[17] = _createElementVNode("div", null, "当前筛选条件下没有匹配的条目", -1)),
               _createVNode(_component_VBtn, {
                 variant: "text",
                 size: "small",
@@ -435,7 +438,7 @@ return (_ctx, _cache) => {
                 class: "mt-2",
                 onClick: _cache[6] || (_cache[6] = $event => (filterMode.value = 'all'))
               }, {
-                default: _withCtx(() => [...(_cache[15] || (_cache[15] = [
+                default: _withCtx(() => [...(_cache[16] || (_cache[16] = [
                   _createTextVNode(" 查看全部 ", -1)
                 ]))]),
                 _: 1
@@ -666,7 +669,7 @@ return (_ctx, _cache) => {
               loading: loading.value,
               onClick: loadMore
             }, {
-              default: _withCtx(() => [...(_cache[17] || (_cache[17] = [
+              default: _withCtx(() => [...(_cache[18] || (_cache[18] = [
                 _createTextVNode(" 加载更早的月份 ", -1)
               ]))]),
               _: 1
@@ -675,9 +678,17 @@ return (_ctx, _cache) => {
         : (!loading.value && groups.value.length)
           ? (_openBlock(), _createElementBlock("div", _hoisted_21, " 已显示全部月份 "))
           : _createCommentVNode("", true),
+      _createVNode(_component_VBtn, {
+        icon: "mdi-cog",
+        color: "primary",
+        variant: "elevated",
+        class: "fab-settings",
+        title: "插件设置",
+        onClick: _cache[8] || (_cache[8] = $event => (emit('switch')))
+      }),
       _createVNode(_component_VSnackbar, {
         modelValue: snackbar.value.show,
-        "onUpdate:modelValue": _cache[8] || (_cache[8] = $event => ((snackbar.value.show) = $event)),
+        "onUpdate:modelValue": _cache[9] || (_cache[9] = $event => ((snackbar.value.show) = $event)),
         color: snackbar.value.color,
         timeout: 2400,
         location: "bottom"
@@ -694,6 +705,6 @@ return (_ctx, _cache) => {
 }
 
 };
-const Page = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-331ccfc9"]]);
+const Page = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-11765976"]]);
 
 export { Page as default };
