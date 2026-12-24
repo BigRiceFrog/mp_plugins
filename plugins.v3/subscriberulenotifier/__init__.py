@@ -205,6 +205,8 @@ _PAGE_CSS = (
     ".srn-site{font-size:11px;font-weight:600;padding:1px 6px;border-radius:4px;white-space:nowrap;"
     "background:rgba(var(--v-theme-primary),0.11);color:rgb(var(--v-theme-primary))}"
     ".srn-item-title{flex:1 1 180px;min-width:0;color:rgba(var(--v-theme-on-surface),0.88);overflow-wrap:anywhere}"
+    ".srn-item-link{color:rgb(var(--v-theme-primary));text-decoration:none;cursor:pointer}"
+    ".srn-item-link:hover{text-decoration:underline}"
     ".srn-reason{font-size:11px;padding:1px 6px;border-radius:4px;white-space:nowrap;"
     "background:rgba(var(--v-theme-on-surface),0.08);color:rgba(var(--v-theme-on-surface),0.66)}"
     ".srn-item-time{font-size:11px;color:rgba(var(--v-theme-on-surface),0.45);white-space:nowrap}"
@@ -739,6 +741,10 @@ def _merge_resource_items(
             cur["reason"] = str(raw.get("reason") or cur.get("reason") or "")
             if raw.get("detail"):
                 cur["detail"] = str(raw["detail"])
+            if raw.get("url"):
+                cur["url"] = str(raw["url"])
+            elif not cur.get("url"):
+                cur["url"] = ""
             if raw.get("id") and not cur.get("id"):
                 cur["id"] = str(raw["id"])
             cur["first_seen"] = min(float(cur.get("first_seen") or ts_first), ts_first)
@@ -751,6 +757,7 @@ def _merge_resource_items(
                 "title": str(raw.get("title") or "未知资源"),
                 "reason": str(raw.get("reason") or REASON_FILTER_FALLBACK),
                 "detail": str(raw.get("detail") or ""),
+                "url": str(raw.get("url") or ""),
                 "first_seen": ts_first,
                 "last_seen": ts_last,
                 "is_new": bool(mark_new),
@@ -916,7 +923,7 @@ def _wrap_resource(original):
     def wrapper(run, context, decision, reason=None):
         result = original(run, context, decision, reason)
         try:
-            if str(decision) == "rejected" and str(reason or "") == REASON_RULE:
+            if str(decision) == "rejected":
                 torrent = getattr(context, "torrent_info", context)
                 site_id = getattr(torrent, "site", None)
                 title = str(getattr(torrent, "title", ""))[:500]
@@ -931,6 +938,8 @@ def _wrap_resource(original):
                     cache = by_run.setdefault(run_id, {})
                     if len(cache) < 200:
                         cache[key] = torrent
+                    # 所有被拦截的种子（含筛选条件/洗版拦截）都暂存，便于后续补充页面链接
+                    by_key[key] = (now, torrent)
                     if len(by_key) > 300:
                         cutoff = now - 600
                         for old_k in [k for k, (ts, _) in list(by_key.items()) if ts < cutoff]:
@@ -943,7 +952,7 @@ def _wrap_resource(original):
         return result
 
     wrapper.__srn_res_wrapped__ = True
-    wrapper.__srn_res_ver__ = 4
+    wrapper.__srn_res_ver__ = 5
     wrapper.__wrapped__ = original
     return wrapper
 
@@ -964,10 +973,10 @@ def _install_runtime_patch() -> bool:
             SubscriptionActivityService._finish_run = staticmethod(_wrap_finish(current_finish))
             logger.info("【订阅规则拦截提醒】运行时钩子已就绪")
         current_resource = getattr(SubscriptionActivityRun, "resource", None)
-        if current_resource is not None and getattr(current_resource, "__srn_res_ver__", 0) < 4:
+        if current_resource is not None and getattr(current_resource, "__srn_res_ver__", 0) < 5:
             raw_resource = getattr(current_resource, "__wrapped__", current_resource)
             SubscriptionActivityRun.resource = _wrap_resource(raw_resource)
-            logger.info("【订阅规则拦截提醒】规则诊断钩子已就绪 (v4)")
+            logger.info("【订阅规则拦截提醒】规则诊断钩子已就绪 (v5)")
         return True
 
 
@@ -979,7 +988,7 @@ class SubscribeRuleNotifier(_PluginBase):
     # 插件图标
     plugin_icon = "QQ_A.png"
     # 插件版本
-    plugin_version = "1.2.19"
+    plugin_version = "1.2.20"
     # 插件作者
     plugin_author = "BigRiceFrog"
     # 作者主页
@@ -1150,6 +1159,7 @@ class SubscribeRuleNotifier(_PluginBase):
                 "site": str(resource.get("site") or ""),
                 "reason": reason,
                 "detail": detail,
+                "url": self._page_url_source(torrent_obj) or "",
             })
         if not rejected:
             return
@@ -2310,6 +2320,7 @@ class SubscribeRuleNotifier(_PluginBase):
                     "title": str(raw.get("title") or "未知资源"),
                     "reason": str(raw.get("reason") or REASON_FILTER_FALLBACK),
                     "detail": str(raw.get("detail") or ""),
+                    "url": str(raw.get("url") or ""),
                     "first_seen": now,
                     "last_seen": now,
                     "is_new": True,
@@ -2365,6 +2376,40 @@ class SubscribeRuleNotifier(_PluginBase):
                 self.save_data("notify_history", history)
         return history
 
+    def _page_url_source(self, torrent: Any) -> Optional[str]:
+        """从种子对象中提取可点击跳转的详情页地址，失效链接返回空。"""
+        if torrent is None:
+            return None
+        try:
+            from app.domain.torrent import is_expiring_download_url
+        except Exception:
+            is_expiring_download_url = None
+        for attr in ("page_url", "enclosure"):
+            value = getattr(torrent, attr, None)
+            if not isinstance(value, str):
+                continue
+            value = value.strip()
+            if not value.startswith(("http://", "https://")):
+                continue
+            if is_expiring_download_url is not None:
+                try:
+                    expiring = bool(is_expiring_download_url(value))
+                except Exception:
+                    expiring = False
+                if attr == "enclosure" and expiring:
+                    continue
+            return value[:1000]
+        return None
+
+    def _safe_url(self, url: Any) -> Optional[str]:
+        """安全过滤种子页面地址，只允许 http/https。"""
+        if not isinstance(url, str):
+            return None
+        value = url.strip()
+        if not value.lower().startswith(("http://", "https://")):
+            return None
+        return value[:1000]
+
     def _render_card_html(self, item: Dict[str, Any]) -> str:
         """渲染单个订阅的合并拦截卡片 HTML（全部用户文本严格转义）。"""
         record_id = _esc(item.get("id") or "")
@@ -2395,6 +2440,7 @@ class SubscribeRuleNotifier(_PluginBase):
             search_parts.append(str(entry.get("title") or ""))
             search_parts.append(str(entry.get("reason") or ""))
             search_parts.append(str(entry.get("detail") or ""))
+            search_parts.append(str(entry.get("url") or ""))
         search_attr = _esc(" ".join(search_parts).lower())
 
         badge_cls = "srn-badge-err" if failed else "srn-badge-ok"
@@ -2453,10 +2499,18 @@ class SubscribeRuleNotifier(_PluginBase):
             )
             detail = str(entry.get("detail") or "").strip()
             detail_html = _render_detail_html(detail) if detail else ""
+            url = self._safe_url(entry.get("url"))
+            if url:
+                title_html = (
+                    f'<a class="srn-item-title srn-item-link" href="{_esc(url)}" '
+                    f'target="_blank" rel="noopener noreferrer">{_esc(title)}</a>'
+                )
+            else:
+                title_html = f'<span class="srn-item-title">{_esc(title)}</span>'
             item_rows.append(
                 f'<div class="srn-item{extra_cls}">'
                 f'{site_html}{new_html}'
-                f'<span class="srn-item-title">{_esc(title)}</span>'
+                f'{title_html}'
                 f'{reason_html}{time_html}'
                 f'{detail_html}'
                 '</div>'
@@ -2572,7 +2626,7 @@ class SubscribeRuleNotifier(_PluginBase):
             '<button type="button" class="srn-btn-help" onclick="__srn.toggleHelp()">? 说明</button>'
             '</div>'
             '<div class="srn-help" id="srn-help">'
-            '同一订阅的多次拦截已自动合并为一张卡片，新增资源原地追加并标记「新」。点击卡片海报即可选中或取消选中。'
+            '同一订阅的多次拦截已自动合并为一张卡片，新增资源原地追加并标记「新」。点击卡片海报即可选中或取消选中；点击资源名称可打开对应种子网页。'
             '「重推 / 推送选中」会按当前渠道重新发送最近一轮通知（不新增记录、不动去重缓存）；'
             '「删除 / 删除选中」会同步清除该卡片下所有关联资源的去重缓存，之后可再次提醒；'
             '「全部清除」将清空所有记录与缓存。'
