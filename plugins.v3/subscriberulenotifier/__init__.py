@@ -10,6 +10,7 @@
 在一轮订阅搜索结束时读取这份结果并汇总提醒，不重复执行过滤，也不改动搜索链路。
 """
 
+import asyncio
 import base64
 import hashlib
 import html
@@ -17,6 +18,7 @@ import json
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 import urllib.error
 import urllib.request
 import uuid
@@ -44,6 +46,8 @@ else:
 # 运行时钩子状态挂在订阅活动类上，插件重载后仍能复用同一份实例引用
 _STATE_ATTR = "_subscribe_rule_notifier_state"
 _INSTALL_LOCK = threading.RLock()
+# 历史记录按需重搜使用独立线程池，避免阻塞 MoviePilot 的事件循环与插件首屏
+_BROWSE_POOL = ThreadPoolExecutor(max_workers=3, thread_name_prefix="srn-browse")
 # 按 run 实例 id 及 resource_id 双键暂存本轮被优先级拦截的种子对象（兼容 __slots__ 类与不同 run 引用，零额外搜索）
 _TORRENT_CACHE: Dict[int, Dict[str, Any]] = {}
 _TORRENT_BY_KEY: Dict[str, Tuple[float, Any]] = {}
@@ -208,15 +212,18 @@ _PAGE_CSS = (
     ".srn-item-title{flex:1 1 180px;min-width:0;color:rgba(var(--v-theme-on-surface),0.88);overflow-wrap:anywhere}"
     ".srn-item-link{color:rgb(var(--v-theme-primary));text-decoration:none;cursor:pointer}"
     ".srn-item-link:hover{text-decoration:underline}"
+    ".srn-item-resolve{cursor:pointer;border-bottom:1px dashed rgba(var(--v-theme-primary),0.45)}"
     ".srn-reason{font-size:11px;padding:1px 6px;border-radius:4px;white-space:nowrap;"
     "background:rgba(var(--v-theme-on-surface),0.08);color:rgba(var(--v-theme-on-surface),0.66)}"
     ".srn-item-time{font-size:11px;color:rgba(var(--v-theme-on-surface),0.45);white-space:nowrap}"
-    ".srn-dl{flex:0 0 auto;margin-left:auto;font-size:11px;line-height:1.2;padding:2px 8px;border-radius:5px;"
+    ".srn-item-right{flex:0 0 auto;margin-left:auto;display:flex;flex-direction:column;"
+    "align-items:flex-end;justify-content:center;gap:3px}"
+    ".srn-item-top{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:4px 7px}"
+    ".srn-dl{flex:0 0 auto;font-size:11px;line-height:1.2;padding:2px 8px;border-radius:5px;"
     "border:1px solid rgba(var(--v-theme-primary),0.35);background:rgba(var(--v-theme-primary),0.10);"
     "color:rgb(var(--v-theme-primary));cursor:pointer;font-family:inherit;font-weight:600}"
     ".srn-dl:hover{background:rgba(var(--v-theme-primary),0.20)}"
     ".srn-dl:disabled{opacity:0.55;cursor:default}"
-    ".srn-item-time+.srn-dl{margin-left:0}"
     ".srn-item-detail{flex:1 0 100%;display:flex;flex-wrap:wrap;align-items:center;gap:4px 5px;font-size:11.5px;line-height:1.35;margin-top:4px;color:rgba(var(--v-theme-on-surface),0.56);padding-left:2px;overflow-wrap:anywhere}"
     ".srn-det-lbl{color:rgba(var(--v-theme-on-surface),0.58);white-space:nowrap}"
     ".srn-det-note{font-size:11px;color:rgba(var(--v-theme-on-surface),0.45);white-space:nowrap}"
@@ -236,6 +243,46 @@ _PAGE_CSS = (
     "border:1px dashed rgba(var(--v-theme-on-surface),0.16);color:rgba(var(--v-theme-on-surface),0.58)}"
     ".srn-empty-title{font-size:14px;font-weight:600;margin-top:8px;color:rgba(var(--v-theme-on-surface),0.78)}"
     ".srn-empty-sub{font-size:12px;margin-top:4px;line-height:1.5}"
+    ".srn-mask{position:fixed;inset:0;z-index:9999;display:none;align-items:center;justify-content:center;"
+    "padding:16px;background:rgba(0,0,0,0.62)}"
+    ".srn-mask.show{display:flex}"
+    ".srn-dlg{width:100%;max-width:560px;max-height:90vh;overflow:auto;border-radius:16px;"
+    "background:rgb(var(--v-theme-surface));color:rgb(var(--v-theme-on-surface));"
+    "border:1px solid rgba(var(--v-theme-on-surface),0.12);box-shadow:0 20px 60px rgba(0,0,0,0.45)}"
+    ".srn-dlg-head{display:flex;align-items:flex-start;gap:10px;padding:14px 18px;"
+    "border-bottom:1px solid rgba(var(--v-theme-on-surface),0.10)}"
+    ".srn-dlg-title{font-size:16px;font-weight:600;line-height:1.3}"
+    ".srn-dlg-sub{font-size:12.5px;opacity:0.66;margin-top:3px;overflow-wrap:anywhere}"
+    ".srn-dlg-x{margin-left:auto;border:0;background:transparent;color:inherit;cursor:pointer;"
+    "font-size:20px;line-height:1;padding:2px 6px;opacity:0.7}"
+    ".srn-dlg-x:hover{opacity:1}"
+    ".srn-dlg-body{padding:10px 18px 4px}"
+    ".srn-dlg-row{display:flex;align-items:flex-start;gap:12px;padding:10px 0}"
+    ".srn-dlg-row+.srn-dlg-row{border-top:1px solid rgba(var(--v-theme-on-surface),0.07)}"
+    ".srn-dlg-ico{flex:0 0 20px;text-align:center;opacity:0.72;font-size:15px}"
+    ".srn-dlg-main{flex:1;min-width:0}"
+    ".srn-dlg-name{font-size:14px;font-weight:600;line-height:1.45;overflow-wrap:anywhere}"
+    ".srn-dlg-seed{font-size:12px;font-weight:600;color:#2e9e5b;margin-left:6px;white-space:nowrap}"
+    ".srn-dlg-peer{font-size:12px;font-weight:600;color:#d97706;margin-left:4px;white-space:nowrap}"
+    ".srn-dlg-desc{font-size:12.5px;line-height:1.5;opacity:0.72;overflow-wrap:anywhere}"
+    ".srn-dlg-size{display:inline-block;font-size:12.5px;font-weight:600;padding:3px 9px;border-radius:6px;"
+    "background:rgba(var(--v-theme-on-surface),0.08)}"
+    ".srn-dlg-field{display:flex;align-items:center;gap:10px;padding:8px 18px}"
+    ".srn-dlg-lbl{font-size:12.5px;opacity:0.72;white-space:nowrap}"
+    ".srn-dlg-sel{flex:1;min-width:0;height:34px;padding:0 8px;border-radius:6px;font-family:inherit;font-size:12.5px;"
+    "background:rgba(var(--v-theme-on-surface),0.06);color:rgb(var(--v-theme-on-surface));"
+    "border:1px solid rgba(var(--v-theme-on-surface),0.16)}"
+    ".srn-dlg-adv-toggle{border:0;background:transparent;padding:6px 18px;font-family:inherit;font-size:12px;"
+    "color:rgb(var(--v-theme-primary));cursor:pointer}"
+    ".srn-dlg-adv{display:none;padding:0 18px 6px}"
+    ".srn-dlg-adv.show{display:block}"
+    ".srn-dlg-foot{display:flex;justify-content:center;gap:10px;padding:8px 18px 18px}"
+    ".srn-dlg-ok{min-width:146px;height:38px;border:0;border-radius:19px;font-family:inherit;font-size:13px;"
+    "font-weight:600;background:rgb(var(--v-theme-primary));color:rgb(var(--v-theme-on-primary));cursor:pointer}"
+    ".srn-dlg-ok:disabled{opacity:0.55;cursor:default}"
+    ".srn-dlg-cancel{min-width:90px;height:38px;border-radius:19px;font-family:inherit;font-size:13px;"
+    "background:rgba(var(--v-theme-on-surface),0.06);color:rgb(var(--v-theme-on-surface));"
+    "border:1px solid rgba(var(--v-theme-on-surface),0.16);cursor:pointer}"
     "@media (max-width:600px){"
     ".srn-stat-card{padding:10px 12px}"
     ".srn-stat-grid{gap:10px 16px}"
@@ -260,9 +307,9 @@ _PAGE_CSS = (
     ".srn-actions{margin-left:0;width:100%;margin-top:4px;justify-content:flex-end}"
     ".srn-act{height:28px;padding:0 10px;font-size:11.5px}"
     ".srn-item{font-size:12px;padding:6px 8px;gap:4px 6px}"
-    ".srn-item-time{margin-left:auto}"
+    ".srn-item-right{order:2;margin-left:auto}"
     ".srn-item-title{flex:1 1 100%;order:1}"
-    ".srn-item-detail{order:2;font-size:11px;gap:4px;padding-left:0}"
+    ".srn-item-detail{order:3;font-size:11px;gap:4px;padding-left:0}"
     ".srn-chip{font-size:10.5px;padding:2px 6px}"
     ".srn-more-items{padding:6px 0;font-size:12.5px}"
     "}"
@@ -436,17 +483,27 @@ _PAGE_JS = (
     "if (mb) { mb.textContent = on ? '收起资源列表' : (mb.getAttribute('data-more-label') || '展开全部'); }"
     "syncPosters();"
     "}"
-    "function post(path, body, done) {"
+    "function apiGet(path, done) {"
     "var api = window.MoviePilotAPI;"
-    "if (!api || typeof api.post !== 'function') {"
-    "done(false, { message: '接口未就绪，请刷新页面后重试' }); return;"
+    "if (!api || typeof api.get !== 'function') { done(false, { message: '接口未就绪' }); return; }"
+    "api.get(path).then(function (r) { done(true, r); }).catch(function (e) {"
+    "console.error(e); done(false, { message: '请求失败' });"
+    "});"
     "}"
-    "api.post('plugin/SubscribeRuleNotifier/' + path, body).then(function (r) {"
+    "function apiPost(path, body, done) {"
+    "var api = window.MoviePilotAPI;"
+    "if (!api || typeof api.post !== 'function') { done(false, { message: '接口未就绪' }); return; }"
+    "api.post(path, body).then(function (r) {"
     "if (r && r.success === false) { done(false, r); return; }"
     "done(true, r || {});"
     "}).catch(function (e) {"
-    "console.error(e); done(false, { message: '请求失败，请稍后重试' });"
+    "console.error(e);"
+    "var d = e && e.response && e.response.data ? e.response.data : null;"
+    "done(false, d || { message: '请求失败' });"
     "});"
+    "}"
+    "function post(path, body, done) {"
+    "apiPost('plugin/SubscribeRuleNotifier/' + path, body, done);"
     "}"
     "function drop(list) {"
     "var cards = rows(), i, k, id;"
@@ -504,13 +561,96 @@ _PAGE_JS = (
     "toast((r && r.message) || '已重新推送该订阅通知');"
     "});"
     "}"
+    "function fmtSize(n) {"
+    "var u = ['B', 'KB', 'MB', 'GB', 'TB'], i = 0, v = Number(n) || 0;"
+    "while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }"
+    "return v.toFixed(i === 0 ? 0 : 2) + ' ' + u[i];"
+    "}"
+    "function escHtml(s) {"
+    "return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;')"
+    ".replace(/>/g, '&gt;').replace(/\"/g, '&quot;');"
+    "}"
+    "function openDetail(btn, rid, idx) {"
+    "if (!rid) { return; }"
+    "var w = null; try { w = window.open('', '_blank'); } catch (e) {}"
+    "post('resolve', { record_id: rid, index: idx }, function (ok, r) {"
+    "var u = ok && r && r.page_url;"
+    "if (!u) { if (w) { try { w.close(); } catch (e) {} }"
+    "toast('未能获取该种子的详情页地址，请重新触发一次订阅搜索', true); return; }"
+    "if (btn && btn.tagName === 'A') { btn.href = u; btn.setAttribute('target', '_blank'); }"
+    "if (w) { w.location.href = u; } else { window.location.href = u; }"
+    "});"
+    "}"
+    "function fillSelect(sel, list, placeholder, prefer) {"
+    "if (!sel) { return; }"
+    "var out = '<option value=\"\">' + placeholder + '</option>', i, it, val, txt;"
+    "for (i = 0; i < (list || []).length; i++) {"
+    "it = list[i];"
+    "val = typeof it === 'string' ? it : (it.save_path || it.download_path || it.name || '');"
+    "txt = typeof it === 'string' ? it : (it.name || it.save_path || it.download_path || '');"
+    "if (!val) { continue; }"
+    "out += '<option value=\"' + escHtml(val) + '\">' + escHtml(txt) + '</option>';"
+    "}"
+    "sel.innerHTML = out;"
+    "if (prefer) { sel.value = prefer; }"
+    "}"
+    "function closeDlDialog() {"
+    "var m = q('srn-dl-mask'); if (m) { m.className = 'srn-mask'; }"
+    "state.dlTorrent = null;"
+    "}"
+    "function toggleAdv(el) {"
+    "var box = q('srn-dlg-adv'); if (!box) { return; }"
+    "var on = box.classList.toggle('show');"
+    "if (el) { el.textContent = on ? '隐藏高级选项' : '显示高级选项'; }"
+    "}"
+    "function openDlDialog(data) {"
+    "var t = data && data.torrent; if (!t) { toast('种子信息未就绪', true); return; }"
+    "state.dlTorrent = t;"
+    "var sub = q('srn-dlg-sub'), name = q('srn-dlg-name'), seed = q('srn-dlg-seed');"
+    "var peer = q('srn-dlg-peer'), desc = q('srn-dlg-desc'), size = q('srn-dlg-size');"
+    "if (sub) { sub.textContent = [t.site_name || data.site || '', t.title || ''].filter(Boolean).join(' - '); }"
+    "if (name) { name.textContent = t.title || ''; }"
+    "if (seed) { seed.textContent = t.seeders != null ? '↑' + t.seeders : ''; }"
+    "if (peer) { peer.textContent = t.peers != null ? '↓' + t.peers : ''; }"
+    "if (desc) { desc.textContent = t.description || ''; if (desc.parentNode) { desc.parentNode.style.display = t.description ? '' : 'none'; } }"
+    "if (size) { size.textContent = fmtSize(t.size); }"
+    "var m = q('srn-dl-mask'); if (m) { m.className = 'srn-mask show'; }"
+    "apiGet('download/clients', function (ok, list) {"
+    "fillSelect(q('srn-dlg-downloader'), ok && Array.isArray(list) ? list : [], '下载器（默认）', null);"
+    "});"
+    "apiGet('download/paths', function (ok, list) {"
+    "fillSelect(q('srn-dlg-path'), ok && Array.isArray(list) ? list : [], '保存目录（自动）', null);"
+    "});"
+    "}"
+    "function dlSubmit() {"
+    "var t = state.dlTorrent; if (!t) { toast('种子信息未就绪，请重新点下载', true); return; }"
+    "var btn = q('srn-dlg-ok'); if (btn) { btn.disabled = true; btn.textContent = '提交中…'; }"
+    "var payload = {"
+    "torrent_in: t,"
+    "downloader: (q('srn-dlg-downloader') || {}).value || null,"
+    "save_path: (q('srn-dlg-path') || {}).value || null"
+    "};"
+    "function send(allow) {"
+    "if (allow) { payload.allow_unrecognized = true; } else { delete payload.allow_unrecognized; }"
+    "apiPost('download/add', payload, function (ok, r) {"
+    "if (!ok && r && r.data && r.data.requires_confirmation === true) {"
+    "if (window.confirm('该资源无法识别媒体信息，是否仍要继续下载？')) { send(true); return; }"
+    "if (btn) { btn.disabled = false; btn.textContent = '开始下载'; } return;"
+    "}"
+    "if (btn) { btn.disabled = false; btn.textContent = '开始下载'; }"
+    "if (!ok) { toast('下载失败：' + ((r && r.message) || '未知错误'), true); return; }"
+    "closeDlDialog(); toast('已提交下载');"
+    "});"
+    "}"
+    "send(false);"
+    "}"
     "function download(btn, rid, idx) {"
     "if (!rid) { return; }"
-    "btn.disabled = true; btn.textContent = '提交中';"
-    "post('download', { record_id: rid, index: idx }, function (ok, r) {"
+    "btn.disabled = true; btn.textContent = '获取中';"
+    "post('download_info', { record_id: rid, index: idx }, function (ok, r) {"
     "btn.disabled = false; btn.textContent = '下载';"
-    "if (!ok) { toast('下载提交失败：' + ((r && r.message) || '未知错误'), true); return; }"
-    "toast((r && r.message) || '已提交下载');"
+    "if (!ok) { toast('无法打开下载确认：' + ((r && r.message) || '未知错误'), true); return; }"
+    "openDlDialog(r);"
     "});"
     "}"
     "function clearAll(btn) {"
@@ -556,7 +696,8 @@ _PAGE_JS = (
     "init();"
     "return { init: init, toggle: toggle, all: all, setFilter: setFilter, onSearch: onSearch,"
     "loadMore: loadMore, toggleItems: toggleItems, del: del, delOne: delOne, pushOne: pushOne,"
-    "download: download, clearAll: clearAll, push: push, toggleHelp: toggleHelp, hideToast: hideToast, sync: sync };"
+    "download: download, openDetail: openDetail, closeDlDialog: closeDlDialog, toggleAdv: toggleAdv,"
+    "dlSubmit: dlSubmit, clearAll: clearAll, push: push, toggleHelp: toggleHelp, hideToast: hideToast, sync: sync };"
     "})()"
 )
 
@@ -1015,7 +1156,7 @@ class SubscribeRuleNotifier(_PluginBase):
     # 插件图标
     plugin_icon = "QQ_A.png"
     # 插件版本
-    plugin_version = "1.2.21"
+    plugin_version = "1.2.22"
     # 插件作者
     plugin_author = "BigRiceFrog"
     # 作者主页
@@ -1816,6 +1957,20 @@ class SubscribeRuleNotifier(_PluginBase):
                 "auth": "bear",
                 "summary": "把选中的拦截资源提交给 MoviePilot 下载链下载",
             },
+            {
+                "path": "/resolve",
+                "endpoint": self.resolve_resource,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "按需解析单条资源的种子详情页地址",
+            },
+            {
+                "path": "/download_info",
+                "endpoint": self.download_info,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "按需恢复单条资源的完整种子信息，供下载确认界面使用",
+            },
         ]
 
     def clear_cache(self, payload: Optional[Dict[str, Any]] = Body(default=None)) -> Dict[str, Any]:
@@ -2207,6 +2362,81 @@ class SubscribeRuleNotifier(_PluginBase):
             "message": f"已推送 {sent} 条" + (f"，失败 {failed} 条：{detail}" if failed else ""),
         }
 
+    def _locate_entry(
+        self, payload: Optional[Dict[str, Any]]
+    ) -> Tuple[Optional[List[Dict[str, Any]]], Optional[Dict[str, Any]], Optional[Dict[str, Any]], str]:
+        """按 record_id + index 定位历史记录中的资源条目。"""
+        if not isinstance(payload, dict):
+            return None, None, None, ""
+        record_id = str(payload.get("record_id") or "")
+        try:
+            index = int(payload.get("index", -1))
+        except (TypeError, ValueError):
+            index = -1
+        if not record_id or index < 0:
+            return None, None, None, ""
+        history = self._load_history()
+        record = next(
+            (item for item in history if str(item.get("id") or "") == record_id),
+            None,
+        )
+        if record is None:
+            return None, None, None, ""
+        items = _record_items(record)
+        if index >= len(items):
+            return None, None, None, ""
+        return history, record, items[index], record_id
+
+    def resolve_resource(self, payload: Optional[Dict[str, Any]] = Body(default=None)) -> Dict[str, Any]:
+        """按需解析单条资源的种子详情页地址，拿到后写回历史记录。"""
+        history, _record, entry, record_id = self._locate_entry(payload)
+        if entry is None:
+            return {"success": False, "message": "资源不存在或已删除"}
+        current = self._safe_url(entry.get("url"))
+        if current and not self._is_download_link(current):
+            return {"success": True, "page_url": current}
+        torrent = self._lookup_torrent(entry, record_id)
+        page_url = self._page_url_source(torrent) or ""
+        if page_url:
+            entry["url"] = page_url
+            if history is not None:
+                with _HISTORY_LOCK:
+                    self.save_data("notify_history", history)
+        return {"success": True, "page_url": page_url}
+
+    def download_info(self, payload: Optional[Dict[str, Any]] = Body(default=None)) -> Dict[str, Any]:
+        """按需恢复完整 TorrentInfo，供下载确认界面展示并提交 MoviePilot 下载 API。"""
+        history, _record, entry, record_id = self._locate_entry(payload)
+        if entry is None:
+            return {"success": False, "message": "资源不存在或已删除"}
+        torrent = self._lookup_torrent(entry, record_id)
+        enclosure = self._download_url_source(torrent)
+        if not enclosure:
+            return {"success": False, "message": "未找到有效种子下载链接，请重新触发一次订阅搜索后再试"}
+        raw = torrent.to_dict() if hasattr(torrent, "to_dict") else {}
+        if not isinstance(raw, dict) or not raw:
+            raw = dict(vars(torrent)) if hasattr(torrent, "__dict__") else {}
+        safe: Dict[str, Any] = {}
+        for key, value in raw.items():
+            if key in ("site_cookie", "search_resource_id"):
+                continue
+            if hasattr(value, "value"):
+                value = value.value
+            if value is None or isinstance(value, (str, int, float, bool, list, dict)):
+                safe[key] = value
+        safe["title"] = safe.get("title") or str(entry.get("title") or "")
+        safe["site_name"] = safe.get("site_name") or str(entry.get("site") or "")
+        safe["enclosure"] = enclosure
+        page_url = self._page_url_source(torrent)
+        if page_url:
+            safe["page_url"] = page_url
+            if (entry.get("url") or "") != page_url:
+                entry["url"] = page_url
+                if history is not None:
+                    with _HISTORY_LOCK:
+                        self.save_data("notify_history", history)
+        return {"success": True, "torrent": safe, "site": safe["site_name"]}
+
     def download_resource(self, payload: Optional[Dict[str, Any]] = Body(default=None)) -> Dict[str, Any]:
         """详情页单条「下载」：恢复完整 TorrentInfo 后直接调用 MoviePilot 下载链。"""
         if not isinstance(payload, dict):
@@ -2550,18 +2780,26 @@ class SubscribeRuleNotifier(_PluginBase):
             return None
         return value[:1000]
 
-    def _site_name_map(self) -> Dict[str, int]:
-        """建立站点展示名到 MoviePilot 站点数字 ID 的映射（内存快照 + 宿主索引）。"""
+    def _site_info_map(self) -> Dict[str, Dict[str, Any]]:
+        """建立站点展示名、数字 ID 到站点域名与 ID 的映射（内存快照 + 宿主索引）。"""
         now = time.time()
-        cached = getattr(self, "_site_map_cache", None)
+        cached = getattr(self, "_site_info_cache", None)
         if cached and now - cached[0] < 300:
             return cached[1]
-        mapping: Dict[str, int] = {}
+        mapping: Dict[str, Dict[str, Any]] = {}
         try:
             from app.application.subscription.activity import SubscriptionActivityRun
             state = getattr(SubscriptionActivityRun, _STATE_ATTR, None)
-            if isinstance(state, dict):
-                mapping.update(state.get("name_to_id") or {})
+            if isinstance(state, dict) and isinstance(state.get("site_names"), dict):
+                for raw_id, name in state["site_names"].items():
+                    try:
+                        int_id = int(raw_id)
+                    except (TypeError, ValueError):
+                        continue
+                    info = {"id": int_id, "domain": "", "name": str(name or "").strip()}
+                    if info["name"]:
+                        mapping.setdefault(info["name"], info)
+                    mapping.setdefault(str(int_id), info)
         except Exception:
             pass
         try:
@@ -2569,18 +2807,31 @@ class SubscribeRuleNotifier(_PluginBase):
             for item in SitesHelper().get_indexers() or []:
                 if not isinstance(item, dict):
                     continue
-                sid = item.get("id")
-                name = str(item.get("name") or "").strip()
-                if sid is None or not name:
-                    continue
                 try:
-                    mapping.setdefault(name, int(sid))
+                    int_id = int(item.get("id"))
                 except (TypeError, ValueError):
-                    pass
+                    continue
+                name = str(item.get("name") or "").strip()
+                domain = str(item.get("domain") or "").strip()
+                info = {"id": int_id, "domain": domain, "name": name}
+                if domain:
+                    mapping[str(int_id)] = info
+                    if name:
+                        mapping[name] = info
+                elif name and name not in mapping:
+                    mapping[name] = info
         except Exception as error:
             logger.debug(f"{self.LOG_TAG}读取站点索引映射失败：{error}")
-        self._site_map_cache = (now, mapping)
+        self._site_info_cache = (now, mapping)
         return mapping
+
+    def _site_name_map(self) -> Dict[str, int]:
+        """建立站点展示名到 MoviePilot 站点数字 ID 的映射。"""
+        return {
+            name: info["id"]
+            for name, info in self._site_info_map().items()
+            if info.get("id") is not None and not name.isdigit()
+        }
 
     def _lookup_torrent(self, item: Dict[str, Any], record_id: str = "",
                         allow_network: bool = True) -> Optional[Any]:
@@ -2588,9 +2839,9 @@ class SubscribeRuleNotifier(_PluginBase):
         now = time.time()
         cache = getattr(self, "_torrent_lookup_cache", None)
         lock = getattr(self, "_torrent_lookup_lock", None)
-        if cache is None:
-            cache = {}
-            lock = threading.Lock()
+        if cache is None or lock is None:
+            cache = cache if isinstance(cache, dict) else {}
+            lock = lock if isinstance(lock, threading.Lock) else threading.Lock()
             self._torrent_lookup_cache = cache
             self._torrent_lookup_lock = lock
         rid = str(item.get("id") or record_id or "")
@@ -2615,23 +2866,31 @@ class SubscribeRuleNotifier(_PluginBase):
             return None
         title = str(item.get("title") or "").strip()
         site_name = str(item.get("site") or "").strip()
-        site_id = self._site_name_map().get(site_name) if site_name else None
-        if not title or site_id is None:
+        info_map = self._site_info_map()
+        info = info_map.get(site_name) if site_name else None
+        if info is None or not info.get("domain"):
+            info = info_map.get(str(item.get("site_id") or ""))
+        if not title or info is None or not info.get("domain"):
             return None
-        try:
-            from app.chain.search import SearchChain
-            contexts = SearchChain().search_by_title(
-                title, page=0, sites=[int(site_id)], cache_local=False
+        domain = info["domain"]
+
+        def _browse() -> List[Any]:
+            from app.chain.torrents import TorrentsChain
+            return asyncio.run(
+                TorrentsChain().async_browse(domain=domain, keyword=title, page=0)
             ) or []
+
+        try:
+            torrents = _BROWSE_POOL.submit(_browse).result(timeout=15) or []
+        except FutureTimeoutError:
+            logger.warning(f"{self.LOG_TAG}按需重搜站点种子超时（{site_name}）")
+            return None
         except Exception as error:
-            logger.warning(f"{self.LOG_TAG}重搜站点种子失败（{site_name}）：{error}")
+            logger.warning(f"{self.LOG_TAG}按需重搜站点种子失败（{site_name}）：{error}")
             return None
         want = re.sub(r"\s+", " ", title).strip().lower()
         torrent = None
-        for context in contexts:
-            candidate = getattr(context, "torrent_info", None)
-            if candidate is None:
-                continue
+        for candidate in torrents:
             if re.sub(r"\s+", " ", str(getattr(candidate, "title", "") or "")).strip().lower() == want:
                 torrent = candidate
                 break
@@ -2646,10 +2905,8 @@ class SubscribeRuleNotifier(_PluginBase):
         return torrent
 
     def _backfill_page_urls(self, records: List[Dict[str, Any]]) -> None:
-        """回填详情页最近记录的真实 page_url，并清理 v1.2.20 误存的下载直链。"""
+        """零网络回填：仅用内存缓存补齐详情页地址，保证详情页首屏秒开。"""
         changed = False
-        searched = 0
-        max_search = 4
         for rec in records[:_PAGE_SIZE]:
             for entry in _record_items(rec):
                 current = self._safe_url(entry.get("url"))
@@ -2657,11 +2914,8 @@ class SubscribeRuleNotifier(_PluginBase):
                     continue
                 rid = str(entry.get("id") or rec.get("id") or "")
                 torrent = self._lookup_torrent(entry, rid, allow_network=False)
-                if torrent is None and searched < max_search:
-                    torrent = self._lookup_torrent(entry, rid, allow_network=True)
-                    searched += 1
                 new_url = self._page_url_source(torrent) if torrent is not None else ""
-                if (entry.get("url") or "") != new_url:
+                if new_url and (entry.get("url") or "") != new_url:
                     entry["url"] = new_url
                     changed = True
         if changed:
@@ -2764,16 +3018,25 @@ class SubscribeRuleNotifier(_PluginBase):
                     f'target="_blank" rel="noopener noreferrer">{_esc(title)}</a>'
                 )
             else:
-                title_html = f'<span class="srn-item-title">{_esc(title)}</span>'
+                title_html = (
+                    f'<span class="srn-item-title srn-item-link srn-item-resolve" role="link" '
+                    f'title="点击解析并打开种子详情页" '
+                    f'onclick="__srn.openDetail(this,\'{record_id}\',{idx})">{_esc(title)}</span>'
+                )
             dl_html = (
-                f'<button type="button" class="srn-dl" title="调用 MoviePilot 下载该资源" '
+                f'<button type="button" class="srn-dl" title="打开 MoviePilot 下载确认界面" '
                 f'onclick="__srn.download(this,\'{record_id}\',{idx})">下载</button>'
+            )
+            right_html = (
+                '<span class="srn-item-right">'
+                f'<span class="srn-item-top">{reason_html}{time_html}</span>'
+                f'{dl_html}'
+                '</span>'
             )
             item_rows.append(
                 f'<div class="srn-item{extra_cls}">'
                 f'{site_html}{new_html}'
-                f'{title_html}'
-                f'{reason_html}{time_html}{dl_html}'
+                f'{title_html}{right_html}'
                 f'{detail_html}'
                 '</div>'
             )
@@ -2892,7 +3155,7 @@ class SubscribeRuleNotifier(_PluginBase):
             '<button type="button" class="srn-btn-help" onclick="__srn.toggleHelp()">? 说明</button>'
             '</div>'
             '<div class="srn-help" id="srn-help">'
-            '同一订阅的多次拦截已自动合并为一张卡片，新增资源原地追加并标记「新」。点击卡片海报即可选中或取消选中；点击资源名称可打开 PT 站种子详情页，右侧「下载」按钮可直接调用 MoviePilot 下载该资源。'
+            '同一订阅的多次拦截已自动合并为一张卡片，新增资源原地追加并标记「新」。点击卡片海报即可选中或取消选中；点击资源名称打开 PT 站种子详情页（旧记录会按需重新解析），点击「优先级」下方「下载」按钮弹出下载确认界面，可选择下载器与保存目录后再提交。'
             '「重推 / 推送选中」会按当前渠道重新发送最近一轮通知（不新增记录、不动去重缓存）；'
             '「删除 / 删除选中」会同步清除该卡片下所有关联资源的去重缓存，之后可再次提醒；'
             '「全部清除」将清空所有记录与缓存。'
@@ -2916,6 +3179,40 @@ class SubscribeRuleNotifier(_PluginBase):
             f'<div class="srn-empty" id="srn-empty" data-orig-title="{_esc(empty_title)}" data-orig-sub="{_esc(empty_sub)}"{empty_style}>'
             f'<div class="srn-empty-title" id="srn-empty-title">{_esc(empty_title)}</div>'
             f'<div class="srn-empty-sub" id="srn-empty-sub">{_esc(empty_sub)}</div>'
+            '</div>'
+            '<div class="srn-mask" id="srn-dl-mask" onclick="if(event.target===this)__srn.closeDlDialog()">'
+            '<div class="srn-dlg" role="dialog" aria-modal="true" aria-label="确认下载">'
+            '<div class="srn-dlg-head">'
+            '<span aria-hidden="true">⇩</span>'
+            '<div><div class="srn-dlg-title">确认下载</div>'
+            '<div class="srn-dlg-sub" id="srn-dlg-sub"></div></div>'
+            '<button type="button" class="srn-dlg-x" aria-label="关闭" onclick="__srn.closeDlDialog()">×</button>'
+            '</div>'
+            '<div class="srn-dlg-body">'
+            '<div class="srn-dlg-row"><span class="srn-dlg-ico" aria-hidden="true">◎</span>'
+            '<div class="srn-dlg-main"><span class="srn-dlg-name" id="srn-dlg-name"></span>'
+            '<span class="srn-dlg-seed" id="srn-dlg-seed"></span>'
+            '<span class="srn-dlg-peer" id="srn-dlg-peer"></span></div></div>'
+            '<div class="srn-dlg-row" id="srn-dlg-desc-row"><span class="srn-dlg-ico" aria-hidden="true">≡</span>'
+            '<div class="srn-dlg-main"><span class="srn-dlg-desc" id="srn-dlg-desc"></span></div></div>'
+            '<div class="srn-dlg-row"><span class="srn-dlg-ico" aria-hidden="true">▤</span>'
+            '<div class="srn-dlg-main"><span class="srn-dlg-size" id="srn-dlg-size"></span></div></div>'
+            '</div>'
+            '<div class="srn-dlg-field"><span class="srn-dlg-lbl">下载器</span>'
+            '<select class="srn-dlg-sel" id="srn-dlg-downloader"><option value="">下载器（默认）</option></select></div>'
+            '<div class="srn-dlg-field"><span class="srn-dlg-lbl">保存目录</span>'
+            '<select class="srn-dlg-sel" id="srn-dlg-path"><option value="">保存目录（自动）</option></select></div>'
+            '<button type="button" class="srn-dlg-adv-toggle" id="srn-dlg-adv-btn" '
+            'onclick="__srn.toggleAdv(this)">显示高级选项</button>'
+            '<div class="srn-dlg-adv" id="srn-dlg-adv">'
+            '<div class="srn-dlg-field"><span class="srn-dlg-lbl">说明</span>'
+            '<span class="srn-dlg-desc">确认后将按 MoviePilot 当前权限与站点凭据提交下载任务；'
+            '如无法识别媒体信息，会再次询问是否继续下载。</span></div></div>'
+            '<div class="srn-dlg-foot">'
+            '<button type="button" class="srn-dlg-cancel" onclick="__srn.closeDlDialog()">取消</button>'
+            '<button type="button" class="srn-dlg-ok" id="srn-dlg-ok" onclick="__srn.dlSubmit()">开始下载</button>'
+            '</div>'
+            '</div>'
             '</div>'
         )
 

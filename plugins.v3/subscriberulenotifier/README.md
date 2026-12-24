@@ -67,8 +67,8 @@ MoviePilot V3 的订阅搜索本身会把每条资源及拒绝原因记录在「
 
 - **按订阅合并卡片**：同一订阅的多轮拦截记录自动合并为一张卡片并原地更新明细，资源按 ID 去重并标记「新」。
 - **概览、筛选与搜索**：顶部显示订阅卡片数、累计拦截、推送失败与最近更新时间；支持按状态筛选（全部 / 成功 / 失败）、关键词搜索（可搜订阅名、站点、种子名、拦截原因、规则细节与种子页面地址）与分页加载。
-- **种子标题可点击跳转详情页**：只使用 `TorrentInfo.page_url` 渲染主色链接，点击在新标签页打开 PT 站种子介绍页；**绝不回退 `enclosure` 下载直链**（自动排除 `.torrent`、`download.php`、`/download`、`passkey`/`authkey` 及 `t`+`sign` 签名链接），避免点开直接下载种子文件。打开详情页时会自动为最近记录回填真实 `page_url`、清理 v1.2.20 误存的下载直链（内存缓存优先，未命中时按站点+标题单次重搜补齐，每次打开详情页最多 4 次），拿不到详情页地址的记录保持普通文本，不猜 URL。
-- **右侧「下载」按钮**：每条资源行末提供「下载」按钮，调用 MoviePilot 下载链（`DownloadChain().download_single`）提交该资源；下载链接取自 `enclosure`，站点 Cookie/UA 与换票由宿主自动补齐。内存缓存过期时按站点+标题重搜恢复完整 `TorrentInfo` 后再提交，不改动去重缓存；提交后由下一轮订阅搜索命中下载时触发自动清理。
+- **种子标题可点击跳转详情页**：只使用 `TorrentInfo.page_url`，**绝不回退 `enclosure` 下载直链**（自动排除 `.torrent`、`download.php`、`/download`、`passkey`/`authkey` 及 `t`+`sign` 签名链接），避免点开直接下载种子文件。已有 `page_url` 的记录直接渲染 `<a>` 新标签页打开；旧记录或地址缺失时标题仍显示为可点击的虚线主色链接，点击时**按需**调 `POST /resolve` 通过 `TorrentsChain().async_browse`（等同站点资源接口，不经过搜索过滤规则）按站点域名 + 标题精确恢复 `page_url` 并写回历史记录。详情页首屏只做内存缓存回填，零网络请求。
+- **右侧「下载」按钮**：位于右侧拦截原因胶囊（如「优先级」）正下方。点击后调 `POST /download_info` 按需恢复完整 `TorrentInfo`，弹出与 MoviePilot 同款的「确认下载」界面（种子标题、做种/下载数、副标题、体积、下载器与保存目录下拉、高级选项、开始下载），由用户确认后调用 `POST /api/v1/download/add` 提交；若媒体无法识别会按宿主契约二次确认后带 `allow_unrecognized=true` 重试。站点 Cookie/UA 与换票仍由 MoviePilot 宿主按站点补齐，不改动去重缓存。
 - **自适应海报与紧凑排版**：桌面端海报与信息区自动等高（保持 2:3 比例，上限 220px），移动端响应式适配。
 - **红色警示胶囊诊断**：每个资源下方用统一的红色警示胶囊展示缺失条件，括号内具体差值（如 `体积77.7GB>30.0GB`、`做种1<5`）加粗突出，前缀与「全部N个优先级均未过」弱化为灰字，自动兼容历史旧记录。
 - **默认展示 3 条 & 双位置收起**：每张订阅卡片默认显示 **3 条**资源，超出部分折叠；展开后在卡片右上角「重推 / 删除」左侧同步出现「**收起资源列表**」按钮（底部原有按钮保留并同步文案），无需滚动到底部即可收起。
@@ -103,7 +103,7 @@ MoviePilot V3 的订阅搜索本身会把每条资源及拒绝原因记录在「
 ## 注意
 
 - 插件依赖 V3 的订阅活动接口，仅适用于 MoviePilot V3（`>=3.2.3,<4`）。
-- 安装/更新后需重启 MoviePilot 才会注册插件 API 路由（详情页的删除/重推/下载按钮依赖该路由）。
+- 安装/更新后需重启 MoviePilot 才会注册插件 API 路由（详情页的删除/重推/下载/标题解析按钮依赖该路由）。
 - 配好 Webhook 后可以先手动验一下地址通不通（把地址换成自己的）：
   ```bash
   curl '<你的 Webhook 地址>' -H 'Content-Type: application/json' \
@@ -116,4 +116,8 @@ MoviePilot V3 的订阅搜索本身会把每条资源及拒绝原因记录在「
 - API：`POST /api/v1/plugin/SubscribeRuleNotifier/push`
   - `{"ids": ["记录ID", ...]}`：把这些记录的消息按当前渠道再推送一次，返回 `sent` / `failed` 与失败明细；最多 10 条。
 - API：`POST /api/v1/plugin/SubscribeRuleNotifier/download`
-  - `{"record_id": "记录ID", "index": 0}`：提交该卡片下第 `index` 条资源到 MoviePilot 下载链，返回 `download_id`；种子下载链接不可用时返回失败原因。
+  - `{"record_id": "记录ID", "index": 0}`：兼容旧接口，直接提交该资源到 MoviePilot 下载链，返回 `download_id`。
+- API：`POST /api/v1/plugin/SubscribeRuleNotifier/resolve`
+  - `{"record_id": "记录ID", "index": 0}`：按需恢复并写回该资源的 `page_url`，返回 `{"success": true, "page_url": "..."}`。
+- API：`POST /api/v1/plugin/SubscribeRuleNotifier/download_info`
+  - `{"record_id": "记录ID", "index": 0}`：按需恢复完整种子信息（已剔除 `site_cookie`），返回 `{"success": true, "torrent": {...}}` 供下载确认界面展示并提交 `/api/v1/download/add`。
