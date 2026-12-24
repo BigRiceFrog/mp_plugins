@@ -266,11 +266,14 @@ _PAGE_CSS = (
     ".srn-dlg-desc{font-size:12.5px;line-height:1.5;opacity:0.72;overflow-wrap:anywhere}"
     ".srn-dlg-size{display:inline-block;font-size:12.5px;font-weight:600;padding:3px 9px;border-radius:6px;"
     "background:rgba(var(--v-theme-on-surface),0.08)}"
-    ".srn-dlg-field{display:flex;align-items:center;gap:10px;padding:8px 18px}"
-    ".srn-dlg-lbl{font-size:12.5px;opacity:0.72;white-space:nowrap}"
-    ".srn-dlg-sel{flex:1;min-width:0;height:34px;padding:0 8px;border-radius:6px;font-family:inherit;font-size:12.5px;"
+    ".srn-dlg-fields{display:flex;gap:12px;padding:4px 18px 0}"
+    ".srn-dlg-field{display:flex;flex-direction:column;align-items:stretch;gap:4px;padding:8px 18px}"
+    ".srn-dlg-fields .srn-dlg-field{flex:1 1 0;min-width:0;padding:8px 0}"
+    ".srn-dlg-lbl{font-size:12.5px;color:rgb(var(--v-theme-primary));white-space:nowrap}"
+    ".srn-dlg-sel{width:100%;min-width:0;height:34px;padding:0 8px;border-radius:6px;font-family:inherit;font-size:12.5px;"
     "background:rgba(var(--v-theme-on-surface),0.06);color:rgb(var(--v-theme-on-surface));"
     "border:1px solid rgba(var(--v-theme-on-surface),0.16)}"
+    ".srn-dlg-path-input::placeholder{color:rgba(var(--v-theme-on-surface),0.45)}"
     ".srn-dlg-adv-toggle{border:0;background:transparent;padding:6px 18px;font-family:inherit;font-size:12px;"
     "color:rgb(var(--v-theme-primary));cursor:pointer}"
     ".srn-dlg-adv{display:none;padding:0 18px 6px}"
@@ -283,6 +286,7 @@ _PAGE_CSS = (
     "background:rgba(var(--v-theme-on-surface),0.06);color:rgb(var(--v-theme-on-surface));"
     "border:1px solid rgba(var(--v-theme-on-surface),0.16);cursor:pointer}"
     "@media (max-width:600px){"
+    ".srn-dlg-fields{flex-direction:column;gap:0}"
     ".srn-stat-card{padding:10px 12px}"
     ".srn-stat-grid{gap:10px 16px}"
     ".srn-kpi{min-width:calc(50% - 12px)}"
@@ -485,7 +489,11 @@ _PAGE_JS = (
     "function apiGet(path, done) {"
     "var api = window.MoviePilotAPI;"
     "if (!api || typeof api.get !== 'function') { done(false, { message: '接口未就绪' }); return; }"
-    "api.get(path).then(function (r) { done(true, r); }).catch(function (e) {"
+    "api.get(path).then(function (r) {"
+    "if (r && r.success === false) { done(false, r); return; }"
+    "var data = (r && typeof r === 'object' && !Array.isArray(r) && Object.prototype.hasOwnProperty.call(r, 'data')) ? r.data : r;"
+    "done(true, data);"
+    "}).catch(function (e) {"
     "console.error(e); done(false, { message: '请求失败' });"
     "});"
     "}"
@@ -580,18 +588,38 @@ _PAGE_JS = (
     "if (w) { w.location.href = u; } else { window.location.href = u; }"
     "});"
     "}"
-    "function fillSelect(sel, list, placeholder, prefer) {"
-    "if (!sel) { return; }"
-    "var out = '<option value=\"\">' + placeholder + '</option>', i, it, val, txt;"
-    "for (i = 0; i < (list || []).length; i++) {"
-    "it = list[i];"
+    "function dlOptions(list, kind) {"
+    "var arr = Array.isArray(list) ? list : (list && Array.isArray(list.data) ? list.data : []), out = [], seen = {}, i, it, val, txt, alias;"
+    "for (i = 0; i < arr.length; i++) {"
+    "it = arr[i];"
+    "if (kind === 'downloader') {"
+    "val = typeof it === 'string' ? it : (it.name || '');"
+    "txt = val;"
+    "} else {"
     "val = typeof it === 'string' ? it : (it.save_path || it.download_path || it.name || '');"
-    "txt = typeof it === 'string' ? it : (it.name || it.save_path || it.download_path || '');"
-    "if (!val) { continue; }"
-    "out += '<option value=\"' + escHtml(val) + '\">' + escHtml(txt) + '</option>';"
+    "alias = (it && typeof it === 'object') ? (it.name || '') : '';"
+    "txt = (alias && alias !== val) ? (alias + ' (' + val + ')') : val;"
+    "}"
+    "if (!val || seen[val]) { continue; }"
+    "seen[val] = 1; out.push({ value: val, text: txt });"
+    "}"
+    "return out;"
+    "}"
+    "function fillSelect(sel, list, placeholder, kind) {"
+    "if (!sel) { return; }"
+    "var opts = dlOptions(list, kind), out = '<option value=\"\">' + escHtml(placeholder) + '</option>', i;"
+    "for (i = 0; i < opts.length; i++) {"
+    "out += '<option value=\"' + escHtml(opts[i].value) + '\">' + escHtml(opts[i].text) + '</option>';"
     "}"
     "sel.innerHTML = out;"
-    "if (prefer) { sel.value = prefer; }"
+    "}"
+    "function fillPathList(el, list) {"
+    "if (!el) { return; }"
+    "var opts = dlOptions(list, 'path'), out = '', i;"
+    "for (i = 0; i < opts.length; i++) {"
+    "out += '<option value=\"' + escHtml(opts[i].value) + '\" label=\"' + escHtml(opts[i].text) + '\"></option>';"
+    "}"
+    "el.innerHTML = out;"
     "}"
     "function closeDlDialog() {"
     "var m = q('srn-dl-mask'); if (m) { m.className = 'srn-mask'; }"
@@ -615,10 +643,10 @@ _PAGE_JS = (
     "if (size) { size.textContent = fmtSize(t.size); }"
     "var m = q('srn-dl-mask'); if (m) { m.className = 'srn-mask show'; }"
     "apiGet('download/clients', function (ok, list) {"
-    "fillSelect(q('srn-dlg-downloader'), ok && Array.isArray(list) ? list : [], '下载器（默认）', null);"
+    "fillSelect(q('srn-dlg-downloader'), ok ? list : [], '留空默认', 'downloader');"
     "});"
     "apiGet('download/paths', function (ok, list) {"
-    "fillSelect(q('srn-dlg-path'), ok && Array.isArray(list) ? list : [], '保存目录（自动）', null);"
+    "fillPathList(q('srn-dlg-path-list'), ok ? list : []);"
     "});"
     "}"
     "function dlSubmit() {"
@@ -627,7 +655,7 @@ _PAGE_JS = (
     "var payload = {"
     "torrent_in: t,"
     "downloader: (q('srn-dlg-downloader') || {}).value || null,"
-    "save_path: (q('srn-dlg-path') || {}).value || null"
+    "save_path: ((q('srn-dlg-path') || {}).value || '').trim() || null"
     "};"
     "function send(allow) {"
     "if (allow) { payload.allow_unrecognized = true; } else { delete payload.allow_unrecognized; }"
@@ -1158,7 +1186,7 @@ class SubscribeRuleNotifier(_PluginBase):
     # 插件图标
     plugin_icon = "QQ_A.png"
     # 插件版本
-    plugin_version = "1.2.23"
+    plugin_version = "1.2.24"
     # 插件作者
     plugin_author = "BigRiceFrog"
     # 作者主页
@@ -3199,10 +3227,14 @@ class SubscribeRuleNotifier(_PluginBase):
             '<div class="srn-dlg-row"><span class="srn-dlg-ico" aria-hidden="true">▤</span>'
             '<div class="srn-dlg-main"><span class="srn-dlg-size" id="srn-dlg-size"></span></div></div>'
             '</div>'
+            '<div class="srn-dlg-fields">'
             '<div class="srn-dlg-field"><span class="srn-dlg-lbl">下载器</span>'
-            '<select class="srn-dlg-sel" id="srn-dlg-downloader"><option value="">下载器（默认）</option></select></div>'
+            '<select class="srn-dlg-sel" id="srn-dlg-downloader"><option value="">留空默认</option></select></div>'
             '<div class="srn-dlg-field"><span class="srn-dlg-lbl">保存目录</span>'
-            '<select class="srn-dlg-sel" id="srn-dlg-path"><option value="">保存目录（自动）</option></select></div>'
+            '<input type="text" class="srn-dlg-sel srn-dlg-path-input" id="srn-dlg-path" '
+            'list="srn-dlg-path-list" placeholder="留空自动匹配" autocomplete="off">'
+            '<datalist id="srn-dlg-path-list"></datalist></div>'
+            '</div>'
             '<button type="button" class="srn-dlg-adv-toggle" id="srn-dlg-adv-btn" '
             'onclick="__srn.toggleAdv(this)">显示高级选项</button>'
             '<div class="srn-dlg-adv" id="srn-dlg-adv">'
