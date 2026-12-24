@@ -20,6 +20,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from urllib.parse import parse_qs, urlsplit
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -210,6 +211,12 @@ _PAGE_CSS = (
     ".srn-reason{font-size:11px;padding:1px 6px;border-radius:4px;white-space:nowrap;"
     "background:rgba(var(--v-theme-on-surface),0.08);color:rgba(var(--v-theme-on-surface),0.66)}"
     ".srn-item-time{font-size:11px;color:rgba(var(--v-theme-on-surface),0.45);white-space:nowrap}"
+    ".srn-dl{flex:0 0 auto;margin-left:auto;font-size:11px;line-height:1.2;padding:2px 8px;border-radius:5px;"
+    "border:1px solid rgba(var(--v-theme-primary),0.35);background:rgba(var(--v-theme-primary),0.10);"
+    "color:rgb(var(--v-theme-primary));cursor:pointer;font-family:inherit;font-weight:600}"
+    ".srn-dl:hover{background:rgba(var(--v-theme-primary),0.20)}"
+    ".srn-dl:disabled{opacity:0.55;cursor:default}"
+    ".srn-item-time+.srn-dl{margin-left:0}"
     ".srn-item-detail{flex:1 0 100%;display:flex;flex-wrap:wrap;align-items:center;gap:4px 5px;font-size:11.5px;line-height:1.35;margin-top:4px;color:rgba(var(--v-theme-on-surface),0.56);padding-left:2px;overflow-wrap:anywhere}"
     ".srn-det-lbl{color:rgba(var(--v-theme-on-surface),0.58);white-space:nowrap}"
     ".srn-det-note{font-size:11px;color:rgba(var(--v-theme-on-surface),0.45);white-space:nowrap}"
@@ -497,6 +504,15 @@ _PAGE_JS = (
     "toast((r && r.message) || '已重新推送该订阅通知');"
     "});"
     "}"
+    "function download(btn, rid, idx) {"
+    "if (!rid) { return; }"
+    "btn.disabled = true; btn.textContent = '提交中';"
+    "post('download', { record_id: rid, index: idx }, function (ok, r) {"
+    "btn.disabled = false; btn.textContent = '下载';"
+    "if (!ok) { toast('下载提交失败：' + ((r && r.message) || '未知错误'), true); return; }"
+    "toast((r && r.message) || '已提交下载');"
+    "});"
+    "}"
     "function clearAll(btn) {"
     "if (btn.getAttribute('data-armed') !== '1') {"
     "btn.setAttribute('data-armed', '1'); btn.textContent = '确认全部清除？';"
@@ -540,7 +556,7 @@ _PAGE_JS = (
     "init();"
     "return { init: init, toggle: toggle, all: all, setFilter: setFilter, onSearch: onSearch,"
     "loadMore: loadMore, toggleItems: toggleItems, del: del, delOne: delOne, pushOne: pushOne,"
-    "clearAll: clearAll, push: push, toggleHelp: toggleHelp, hideToast: hideToast, sync: sync };"
+    "download: download, clearAll: clearAll, push: push, toggleHelp: toggleHelp, hideToast: hideToast, sync: sync };"
     "})()"
 )
 
@@ -913,6 +929,8 @@ def _shared_cache(activity_class: Any) -> Tuple[Dict[int, Dict[str, Any]], Dict[
         setattr(activity_class, _STATE_ATTR, state)
     by_run = state.setdefault("torrent_cache", {})
     by_key = state.setdefault("torrent_by_key", {})
+    state.setdefault("site_names", {})
+    state.setdefault("name_to_id", {})
     lock = state.setdefault("cache_lock", threading.Lock())
     return by_run, by_key, lock
 
@@ -931,8 +949,17 @@ def _wrap_resource(original):
                 key = hashlib.sha256(f"{site_id}:{tid}".encode()).hexdigest()[:32]
                 now = time.time()
                 run_id = id(run)
+                state = getattr(type(run), _STATE_ATTR, None)
                 by_run, by_key, lock = _shared_cache(type(run))
                 with lock:
+                    site_name = str(getattr(torrent, "site_name", "") or "").strip()
+                    if site_id is not None and site_name and isinstance(state, dict):
+                        try:
+                            int_id = int(site_id)
+                            state["site_names"][int_id] = site_name
+                            state["name_to_id"][site_name] = int_id
+                        except (TypeError, ValueError):
+                            pass
                     if len(by_run) > 50 and run_id not in by_run:
                         by_run.pop(next(iter(by_run)), None)
                     cache = by_run.setdefault(run_id, {})
@@ -952,7 +979,7 @@ def _wrap_resource(original):
         return result
 
     wrapper.__srn_res_wrapped__ = True
-    wrapper.__srn_res_ver__ = 5
+    wrapper.__srn_res_ver__ = 6
     wrapper.__wrapped__ = original
     return wrapper
 
@@ -973,10 +1000,10 @@ def _install_runtime_patch() -> bool:
             SubscriptionActivityService._finish_run = staticmethod(_wrap_finish(current_finish))
             logger.info("【订阅规则拦截提醒】运行时钩子已就绪")
         current_resource = getattr(SubscriptionActivityRun, "resource", None)
-        if current_resource is not None and getattr(current_resource, "__srn_res_ver__", 0) < 5:
+        if current_resource is not None and getattr(current_resource, "__srn_res_ver__", 0) < 6:
             raw_resource = getattr(current_resource, "__wrapped__", current_resource)
             SubscriptionActivityRun.resource = _wrap_resource(raw_resource)
-            logger.info("【订阅规则拦截提醒】规则诊断钩子已就绪 (v5)")
+            logger.info("【订阅规则拦截提醒】规则诊断钩子已就绪 (v6)")
         return True
 
 
@@ -988,7 +1015,7 @@ class SubscribeRuleNotifier(_PluginBase):
     # 插件图标
     plugin_icon = "QQ_A.png"
     # 插件版本
-    plugin_version = "1.2.20"
+    plugin_version = "1.2.21"
     # 插件作者
     plugin_author = "BigRiceFrog"
     # 作者主页
@@ -1782,6 +1809,13 @@ class SubscribeRuleNotifier(_PluginBase):
                 "auth": "bear",
                 "summary": "把选中的通知记录按当前渠道再推送一次",
             },
+            {
+                "path": "/download",
+                "endpoint": self.download_resource,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "把选中的拦截资源提交给 MoviePilot 下载链下载",
+            },
         ]
 
     def clear_cache(self, payload: Optional[Dict[str, Any]] = Body(default=None)) -> Dict[str, Any]:
@@ -2173,6 +2207,78 @@ class SubscribeRuleNotifier(_PluginBase):
             "message": f"已推送 {sent} 条" + (f"，失败 {failed} 条：{detail}" if failed else ""),
         }
 
+    def download_resource(self, payload: Optional[Dict[str, Any]] = Body(default=None)) -> Dict[str, Any]:
+        """详情页单条「下载」：恢复完整 TorrentInfo 后直接调用 MoviePilot 下载链。"""
+        if not isinstance(payload, dict):
+            return {"success": False, "message": "请求参数无效"}
+        record_id = str(payload.get("record_id") or "")
+        try:
+            index = int(payload.get("index", -1))
+        except (TypeError, ValueError):
+            index = -1
+        if not record_id or index < 0:
+            return {"success": False, "message": "未指定要下载的资源"}
+        record = next(
+            (item for item in self._load_history() if str(item.get("id") or "") == record_id),
+            None,
+        )
+        if record is None:
+            return {"success": False, "message": "记录不存在或已删除"}
+        items = _record_items(record)
+        if index >= len(items):
+            return {"success": False, "message": "资源不存在或已删除"}
+        entry = items[index]
+        torrent = self._lookup_torrent(entry, record_id)
+        enclosure = self._download_url_source(torrent)
+        if not enclosure:
+            return {"success": False, "message": "未找到有效种子下载链接，请重新触发一次订阅搜索后再试"}
+        try:
+            from app.chain.download import DownloadChain
+            from app.chain.media import MediaChain
+            from app.domain.context import Context, MediaInfo, TorrentInfo
+            from app.domain.metainfo import MetaInfo
+            from app.schemas.types import MediaType
+
+            if not isinstance(torrent, TorrentInfo):
+                raw = torrent.to_dict() if hasattr(torrent, "to_dict") else {}
+                torrent = TorrentInfo().from_dict(raw)
+                torrent.enclosure = enclosure
+            title = str(entry.get("title") or torrent.title or "")
+            meta = MetaInfo(title=torrent.title or title, subtitle=torrent.description)
+            media = MediaChain().recognize_by_meta(meta, obtain_images=False)
+            if media is None:
+                try:
+                    media_type = MediaType(torrent.category)
+                except (TypeError, ValueError):
+                    media_type = meta.type or MediaType.UNKNOWN
+                if media_type == MediaType.COLLECTION:
+                    media_type = MediaType.MOVIE
+                if media_type not in (MediaType.MOVIE, MediaType.TV):
+                    media_type = MediaType.UNKNOWN
+                media = MediaInfo(
+                    type=media_type,
+                    title=meta.name or torrent.title or title,
+                    year=str(meta.year) if meta.year is not None else None,
+                )
+            context = Context(meta_info=meta, media_info=media, torrent_info=torrent)
+            result = DownloadChain().download_single(
+                context=context,
+                source="Manual",
+                user_specified=True,
+                return_detail=True,
+            )
+            did, detail = result if isinstance(result, tuple) else (result, "")
+            if not did:
+                return {"success": False, "message": str(detail or "下载器未接受该任务")[:200]}
+            logger.info(
+                f"{self.LOG_TAG}详情页手动下载【{record.get('subscription') or ''}】"
+                f"{torrent.title or title} → {did}"
+            )
+            return {"success": True, "download_id": str(did), "message": "已提交下载"}
+        except Exception as error:
+            logger.error(f"{self.LOG_TAG}详情页手动下载失败：{error}")
+            return {"success": False, "message": f"下载提交异常：{error}"[:200]}
+
     def _push_records(self, records: List[Dict[str, Any]]) -> Dict[str, Any]:
         """逐条重新投递，返回成功条数与失败明细。"""
         sent = 0
@@ -2376,28 +2482,62 @@ class SubscribeRuleNotifier(_PluginBase):
                 self.save_data("notify_history", history)
         return history
 
+    @staticmethod
+    def _is_download_link(url: Any) -> bool:
+        """识别种子下载直链或临时签名链接，避免把下载链接当成详情页地址。"""
+        if not isinstance(url, str):
+            return True
+        value = url.strip().lower()
+        if not value.startswith(("http://", "https://")):
+            return True
+        for module in ("app.application.site.protocol", "app.domain.torrent"):
+            try:
+                from importlib import import_module
+                checker = getattr(import_module(module), "is_expiring_download_url", None)
+                if checker is not None and checker(value):
+                    return True
+                break
+            except Exception:
+                continue
+        try:
+            parsed = urlsplit(value)
+        except ValueError:
+            return True
+        path = parsed.path
+        try:
+            params = parse_qs(parsed.query)
+        except ValueError:
+            params = {}
+        if path.endswith(".torrent") or "/download" in path or "download.php" in path:
+            return True
+        if any(key in params for key in ("passkey", "authkey", "download")):
+            return True
+        if "t" in params and "sign" in params:
+            return True
+        return False
+
     def _page_url_source(self, torrent: Any) -> Optional[str]:
-        """从种子对象中提取可点击跳转的详情页地址，失效链接返回空。"""
+        """只从 page_url 提取种子详情页地址，绝不回退 enclosure 下载直链。"""
         if torrent is None:
             return None
-        try:
-            from app.domain.torrent import is_expiring_download_url
-        except Exception:
-            is_expiring_download_url = None
-        for attr in ("page_url", "enclosure"):
-            value = getattr(torrent, attr, None)
-            if not isinstance(value, str):
-                continue
-            value = value.strip()
-            if not value.startswith(("http://", "https://")):
-                continue
-            if is_expiring_download_url is not None:
-                try:
-                    expiring = bool(is_expiring_download_url(value))
-                except Exception:
-                    expiring = False
-                if attr == "enclosure" and expiring:
-                    continue
+        value = getattr(torrent, "page_url", None)
+        if not isinstance(value, str):
+            return None
+        value = value.strip()
+        if not value.startswith(("http://", "https://")) or self._is_download_link(value):
+            return None
+        return value[:1000]
+
+    @staticmethod
+    def _download_url_source(torrent: Any) -> Optional[str]:
+        """提取种子下载直链或磁力链接，只有它才用于提交下载。"""
+        if torrent is None:
+            return None
+        value = getattr(torrent, "enclosure", None)
+        if not isinstance(value, str):
+            return None
+        value = value.strip()
+        if value.startswith("magnet:") or value.startswith(("http://", "https://")):
             return value[:1000]
         return None
 
@@ -2409,6 +2549,124 @@ class SubscribeRuleNotifier(_PluginBase):
         if not value.lower().startswith(("http://", "https://")):
             return None
         return value[:1000]
+
+    def _site_name_map(self) -> Dict[str, int]:
+        """建立站点展示名到 MoviePilot 站点数字 ID 的映射（内存快照 + 宿主索引）。"""
+        now = time.time()
+        cached = getattr(self, "_site_map_cache", None)
+        if cached and now - cached[0] < 300:
+            return cached[1]
+        mapping: Dict[str, int] = {}
+        try:
+            from app.application.subscription.activity import SubscriptionActivityRun
+            state = getattr(SubscriptionActivityRun, _STATE_ATTR, None)
+            if isinstance(state, dict):
+                mapping.update(state.get("name_to_id") or {})
+        except Exception:
+            pass
+        try:
+            from app.application.site.sites import SitesHelper
+            for item in SitesHelper().get_indexers() or []:
+                if not isinstance(item, dict):
+                    continue
+                sid = item.get("id")
+                name = str(item.get("name") or "").strip()
+                if sid is None or not name:
+                    continue
+                try:
+                    mapping.setdefault(name, int(sid))
+                except (TypeError, ValueError):
+                    pass
+        except Exception as error:
+            logger.debug(f"{self.LOG_TAG}读取站点索引映射失败：{error}")
+        self._site_map_cache = (now, mapping)
+        return mapping
+
+    def _lookup_torrent(self, item: Dict[str, Any], record_id: str = "",
+                        allow_network: bool = True) -> Optional[Any]:
+        """按资源 ID 优先读内存缓存，未命中时按站点+标题重搜恢复完整 TorrentInfo。"""
+        now = time.time()
+        cache = getattr(self, "_torrent_lookup_cache", None)
+        lock = getattr(self, "_torrent_lookup_lock", None)
+        if cache is None:
+            cache = {}
+            lock = threading.Lock()
+            self._torrent_lookup_cache = cache
+            self._torrent_lookup_lock = lock
+        rid = str(item.get("id") or record_id or "")
+        if rid:
+            with lock:
+                hit = cache.get(rid)
+            if hit and now - hit[0] < 300:
+                return hit[1]
+        try:
+            from app.application.subscription.activity import SubscriptionActivityRun
+            state = getattr(SubscriptionActivityRun, _STATE_ATTR, None)
+            if isinstance(state, dict) and rid:
+                hit = (state.get("torrent_by_key") or {}).get(rid)
+                if isinstance(hit, tuple) and len(hit) == 2 and hit[1] is not None:
+                    with lock:
+                        cache[rid] = (now, hit[1])
+                    return hit[1]
+        except Exception as error:
+            logger.debug(f"{self.LOG_TAG}读取种子共享缓存失败：{error}")
+
+        if not allow_network:
+            return None
+        title = str(item.get("title") or "").strip()
+        site_name = str(item.get("site") or "").strip()
+        site_id = self._site_name_map().get(site_name) if site_name else None
+        if not title or site_id is None:
+            return None
+        try:
+            from app.chain.search import SearchChain
+            contexts = SearchChain().search_by_title(
+                title, page=0, sites=[int(site_id)], cache_local=False
+            ) or []
+        except Exception as error:
+            logger.warning(f"{self.LOG_TAG}重搜站点种子失败（{site_name}）：{error}")
+            return None
+        want = re.sub(r"\s+", " ", title).strip().lower()
+        torrent = None
+        for context in contexts:
+            candidate = getattr(context, "torrent_info", None)
+            if candidate is None:
+                continue
+            if re.sub(r"\s+", " ", str(getattr(candidate, "title", "") or "")).strip().lower() == want:
+                torrent = candidate
+                break
+        if torrent is None:
+            return None
+        with lock:
+            if rid:
+                cache[rid] = (now, torrent)
+            if len(cache) > 200:
+                for old_k in [k for k, (ts, _) in list(cache.items()) if now - ts >= 300]:
+                    cache.pop(old_k, None)
+        return torrent
+
+    def _backfill_page_urls(self, records: List[Dict[str, Any]]) -> None:
+        """回填详情页最近记录的真实 page_url，并清理 v1.2.20 误存的下载直链。"""
+        changed = False
+        searched = 0
+        max_search = 4
+        for rec in records[:_PAGE_SIZE]:
+            for entry in _record_items(rec):
+                current = self._safe_url(entry.get("url"))
+                if current and not self._is_download_link(current):
+                    continue
+                rid = str(entry.get("id") or rec.get("id") or "")
+                torrent = self._lookup_torrent(entry, rid, allow_network=False)
+                if torrent is None and searched < max_search:
+                    torrent = self._lookup_torrent(entry, rid, allow_network=True)
+                    searched += 1
+                new_url = self._page_url_source(torrent) if torrent is not None else ""
+                if (entry.get("url") or "") != new_url:
+                    entry["url"] = new_url
+                    changed = True
+        if changed:
+            with _HISTORY_LOCK:
+                self.save_data("notify_history", records)
 
     def _render_card_html(self, item: Dict[str, Any]) -> str:
         """渲染单个订阅的合并拦截卡片 HTML（全部用户文本严格转义）。"""
@@ -2500,18 +2758,22 @@ class SubscribeRuleNotifier(_PluginBase):
             detail = str(entry.get("detail") or "").strip()
             detail_html = _render_detail_html(detail) if detail else ""
             url = self._safe_url(entry.get("url"))
-            if url:
+            if url and not self._is_download_link(url):
                 title_html = (
                     f'<a class="srn-item-title srn-item-link" href="{_esc(url)}" '
                     f'target="_blank" rel="noopener noreferrer">{_esc(title)}</a>'
                 )
             else:
                 title_html = f'<span class="srn-item-title">{_esc(title)}</span>'
+            dl_html = (
+                f'<button type="button" class="srn-dl" title="调用 MoviePilot 下载该资源" '
+                f'onclick="__srn.download(this,\'{record_id}\',{idx})">下载</button>'
+            )
             item_rows.append(
                 f'<div class="srn-item{extra_cls}">'
                 f'{site_html}{new_html}'
                 f'{title_html}'
-                f'{reason_html}{time_html}'
+                f'{reason_html}{time_html}{dl_html}'
                 f'{detail_html}'
                 '</div>'
             )
@@ -2599,6 +2861,10 @@ class SubscribeRuleNotifier(_PluginBase):
             else "插件尚未启用，请先在插件设置中打开开关并选择通知渠道。"
         )
 
+        try:
+            self._backfill_page_urls(history)
+        except Exception as error:
+            logger.warning(f"{self.LOG_TAG}回填种子详情页地址失败：{error}")
         cards_html = "".join(self._render_card_html(item) for item in history)
         page_html = (
             f"<style>{_PAGE_CSS}</style>"
@@ -2626,7 +2892,7 @@ class SubscribeRuleNotifier(_PluginBase):
             '<button type="button" class="srn-btn-help" onclick="__srn.toggleHelp()">? 说明</button>'
             '</div>'
             '<div class="srn-help" id="srn-help">'
-            '同一订阅的多次拦截已自动合并为一张卡片，新增资源原地追加并标记「新」。点击卡片海报即可选中或取消选中；点击资源名称可打开对应种子网页。'
+            '同一订阅的多次拦截已自动合并为一张卡片，新增资源原地追加并标记「新」。点击卡片海报即可选中或取消选中；点击资源名称可打开 PT 站种子详情页，右侧「下载」按钮可直接调用 MoviePilot 下载该资源。'
             '「重推 / 推送选中」会按当前渠道重新发送最近一轮通知（不新增记录、不动去重缓存）；'
             '「删除 / 删除选中」会同步清除该卡片下所有关联资源的去重缓存，之后可再次提醒；'
             '「全部清除」将清空所有记录与缓存。'
