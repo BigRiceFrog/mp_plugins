@@ -216,10 +216,9 @@ _PAGE_CSS = (
     ".srn-reason{font-size:11px;padding:1px 6px;border-radius:4px;white-space:nowrap;"
     "background:rgba(var(--v-theme-on-surface),0.08);color:rgba(var(--v-theme-on-surface),0.66)}"
     ".srn-item-time{font-size:11px;color:rgba(var(--v-theme-on-surface),0.45);white-space:nowrap}"
-    ".srn-item-right{flex:0 0 auto;margin-left:auto;display:flex;flex-direction:column;"
-    "align-items:flex-end;justify-content:center;gap:3px}"
+    ".srn-item-right{flex:0 0 auto;margin-left:auto;display:flex;align-items:center;justify-content:flex-end}"
     ".srn-item-top{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:4px 7px}"
-    ".srn-dl{flex:0 0 auto;font-size:11px;line-height:1.2;padding:2px 8px;border-radius:5px;"
+    ".srn-dl{flex:0 0 auto;margin-left:auto;font-size:11px;line-height:1.2;padding:2px 8px;border-radius:5px;"
     "border:1px solid rgba(var(--v-theme-primary),0.35);background:rgba(var(--v-theme-primary),0.10);"
     "color:rgb(var(--v-theme-primary));cursor:pointer;font-family:inherit;font-weight:600}"
     ".srn-dl:hover{background:rgba(var(--v-theme-primary),0.20)}"
@@ -784,11 +783,14 @@ _DETAIL_SEG_RE = re.compile(
 )
 
 
-def _render_detail_html(detail: str) -> str:
-    """把拦截详情字符串渲染为「弱化前缀 + 彩色缺失项胶囊 + 弱化说明」，兼容历史旧记录。"""
+def _render_detail_html(detail: str, tail: str = "") -> str:
+    """把拦截详情字符串渲染为「弱化前缀 + 彩色缺失项胶囊 + 弱化说明」，兼容历史旧记录。
+
+    可选的 tail 用于把「下载」按钮并入同一行右端，避免单独占一行。
+    """
     raw = str(detail or "").strip()
     if not raw:
-        return ""
+        return f'<div class="srn-item-detail">{tail}</div>' if tail else ""
     segments = _split_top_level(raw, "；")
     chunks: List[str] = []
     for seg in segments:
@@ -804,7 +806,7 @@ def _render_detail_html(detail: str) -> str:
             if total_tiers else ""
         )
         chunks.append(f'<span class="srn-det-lbl">{_esc(prefix_txt)}</span>{chips}{note}')
-    return f'<div class="srn-item-detail">{"".join(chunks)}</div>'
+    return f'<div class="srn-item-detail">{"".join(chunks)}{tail}</div>'
 
 
 def _parse_items_from_text(text: str, ts: float) -> List[Dict[str, Any]]:
@@ -1156,7 +1158,7 @@ class SubscribeRuleNotifier(_PluginBase):
     # 插件图标
     plugin_icon = "QQ_A.png"
     # 插件版本
-    plugin_version = "1.2.22"
+    plugin_version = "1.2.23"
     # 插件作者
     plugin_author = "BigRiceFrog"
     # 作者主页
@@ -3010,7 +3012,11 @@ class SubscribeRuleNotifier(_PluginBase):
                 if last_seen else ""
             )
             detail = str(entry.get("detail") or "").strip()
-            detail_html = _render_detail_html(detail) if detail else ""
+            dl_html = (
+                f'<button type="button" class="srn-dl" title="打开 MoviePilot 下载确认界面" '
+                f'onclick="__srn.download(this,\'{record_id}\',{idx})">下载</button>'
+            )
+            detail_html = _render_detail_html(detail, tail=dl_html)
             url = self._safe_url(entry.get("url"))
             if url and not self._is_download_link(url):
                 title_html = (
@@ -3023,14 +3029,9 @@ class SubscribeRuleNotifier(_PluginBase):
                     f'title="点击解析并打开种子详情页" '
                     f'onclick="__srn.openDetail(this,\'{record_id}\',{idx})">{_esc(title)}</span>'
                 )
-            dl_html = (
-                f'<button type="button" class="srn-dl" title="打开 MoviePilot 下载确认界面" '
-                f'onclick="__srn.download(this,\'{record_id}\',{idx})">下载</button>'
-            )
             right_html = (
                 '<span class="srn-item-right">'
                 f'<span class="srn-item-top">{reason_html}{time_html}</span>'
-                f'{dl_html}'
                 '</span>'
             )
             item_rows.append(
