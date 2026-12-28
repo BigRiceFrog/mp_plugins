@@ -44,11 +44,11 @@ class DouBanWatchLog(_PluginBase):
     # 插件名称
     plugin_name = "豆瓣观影记录同步"
     # 插件描述
-    plugin_desc = "按进度同步豆瓣：剧集第 1 集达到阈值、第 2 集起起播记「在看」，最后一集达到阈值记「看过」；电影起播即记「在看」，达到阈值记「看过」。已看过的条目二刷不降级。插件页按月归档，支持点星打分与手动标记看过。"
+    plugin_desc = "按进度同步豆瓣：剧集第 1 集达到阈值、第 2 集起起播记「在看」，最后一集达到阈值记「看过」；电影达到最小观看时长（默认 30 分钟）记「在看」，达到阈值记「看过」。已看过的条目二刷不降级。插件页按月归档，支持点星打分与手动标记看过。"
     # 插件图标
     plugin_icon = "douban.png"
     # 插件版本
-    plugin_version = "1.2.0"
+    plugin_version = "1.2.1"
     # 插件作者
     plugin_author = "BigRiceFrog"
     # 作者主页
@@ -67,6 +67,7 @@ class DouBanWatchLog(_PluginBase):
     _exclude = ""
     _cookie = ""
     _threshold = 80.0
+    _movie_watch_min_minutes = 30
     _wishlist_enabled = False
     _wishlist_users = ""
     _wishlist_days = 7
@@ -103,6 +104,13 @@ class DouBanWatchLog(_PluginBase):
         self.subscribechain = SubscribeChain()
 
         self._threshold = float(config.get("threshold") or 80)
+        try:
+            raw_minutes = config.get("movie_watch_min_minutes")
+            self._movie_watch_min_minutes = max(
+                0, min(600, int(raw_minutes if raw_minutes is not None else 30))
+            )
+        except (TypeError, ValueError):
+            self._movie_watch_min_minutes = 30
 
         self._pc_month = int(config.get("pc_month")) if config.get("pc_month", None) else 3
         self._pc_num = int(config.get("pc_num", 50)) if config.get("pc_num", None) else 50
@@ -224,7 +232,14 @@ class DouBanWatchLog(_PluginBase):
             self._apply_tv_status(title, season_id, episode_id, "do", "起播即标记为在看",
                                   event_info, processed_items, quiet=True)
         elif event_info.item_type == "MOV":
-            self._apply_movie_status(event_info.item_name, "do", "起播即标记为在看",
+            if not self._movie_can_mark_watching(event_info):
+                logger.info(
+                    f"开始播放 {event_info.item_name}，已播放 "
+                    f"{self._movie_played_minutes(event_info)} 分钟，"
+                    f"未达到在看门槛 {self._movie_watch_min_minutes} 分钟，暂不标记在看"
+                )
+                return
+            self._apply_movie_status(event_info.item_name, "do", "达到最小观看时长，标记为在看",
                                      event_info, processed_items, quiet=True)
 
     def _handle_in_progress(self, event_info: WebhookEventInfo, processed_items: Dict):
@@ -297,8 +312,48 @@ class DouBanWatchLog(_PluginBase):
 
         if current == "do":
             return
-        self._apply_movie_status(title, "do", "播放中，标记为在看",
+        if not self._movie_can_mark_watching(event_info):
+            logger.info(
+                f"{title} 已播放 {self._movie_played_minutes(event_info)} 分钟，"
+                f"未达到在看门槛 {self._movie_watch_min_minutes} 分钟，暂不标记在看"
+            )
+            return
+        self._apply_movie_status(title, "do", "达到最小观看时长，标记为在看",
                                  event_info, processed_items, quiet=True)
+
+    @staticmethod
+    def _movie_played_minutes(event_info: WebhookEventInfo) -> Optional[float]:
+        """
+        从 Webhook 原始报文读取电影已播放分钟数。
+
+        Jellyfin：PlaybackPositionTicks / RunTimeTicks（顶层）；
+        Emby：PlaybackInfo.PositionTicks / Item.RunTimeTicks。
+        1 tick = 100ns，即 1/10^7 秒。拿不到时返回 None。
+        """
+        raw = event_info.json_object or {}
+        item = raw.get("Item") if isinstance(raw.get("Item"), dict) else {}
+        playback_info = raw.get("PlaybackInfo") if isinstance(raw.get("PlaybackInfo"), dict) else {}
+        position = None
+        for value in (raw.get("PlaybackPositionTicks"),
+                      playback_info.get("PositionTicks"),
+                      item.get("PlaybackPositionTicks")):
+            if isinstance(value, (int, float)) and value >= 0:
+                position = float(value)
+                break
+        runtime = raw.get("RunTimeTicks") or item.get("RunTimeTicks")
+        if position is None and isinstance(runtime, (int, float)) and runtime > 0 and event_info.percentage is not None:
+            position = float(runtime) * float(event_info.percentage) / 100.0
+        if position is None:
+            return None
+        return position / 10_000_000.0 / 60.0
+
+    def _movie_can_mark_watching(self, event_info: WebhookEventInfo) -> bool:
+        """电影标记「在看」的最小观看时长门槛；0 表示不限制，拿不到时长时不拦截。"""
+        limit = self._movie_watch_min_minutes
+        if not limit or limit <= 0:
+            return True
+        minutes = self._movie_played_minutes(event_info)
+        return minutes is None or minutes >= limit
 
     def _apply_movie_status(self, title: str, status: str, action: str,
                             event_info: WebhookEventInfo, processed_items: Dict,
@@ -785,6 +840,13 @@ class DouBanWatchLog(_PluginBase):
         stripped = re.sub(r"\s*(?:Ⅱ|Ⅲ|Ⅳ|Ⅴ|II|III|IV|V)$", "", title).strip()
         if stripped and stripped != title:
             candidates.append(stripped)
+        # 中文续季/完结后缀：仁医 完结篇 -> 仁医（TMDB 常将其收录为母剧的下一季）
+        stripped = re.sub(
+            r"\s*(?:完结篇|完結篇|完结编|完結編|最终篇|最終篇|终章|終章|"
+            r"后篇|後篇|前篇|特别篇|特別篇|剧场版|劇場版)$",
+            "", title).strip()
+        if stripped and stripped != title:
+            candidates.append(stripped)
         seen, result = set(), []
         for name in candidates:
             if name and name not in seen:
@@ -1039,6 +1101,15 @@ class DouBanWatchLog(_PluginBase):
         explicit = self._season_number_from_title(title)
         notes: List[str] = []
         candidates = self._wishlist_candidates(title, direct_media, MediaType.TV, year, explicit=explicit, notes=notes)
+        # 豆瓣映射已精确命中独立条目且年份一致时，锁定该直连条目，
+        # 避免「完结篇」等后缀被母剧候选拉回母剧的其它季。
+        if year and any(
+            kind == "direct" and not self._is_shell(media)
+            and str(getattr(media, "year", "") or "")[:4] == year
+            and (getattr(media, "seasons", {}) or {})
+            for media, kind, _ in candidates
+        ):
+            candidates = [item for item in candidates if item[1] == "direct"]
         has_solid = any(not self._is_shell(candidate[0]) for candidate in candidates)
         parent_names = self._parent_name_candidates(title, getattr(direct_media, "title", "") if direct_media else "")
 
@@ -1317,6 +1388,7 @@ class DouBanWatchLog(_PluginBase):
             "private": True,
             "first": True,
             "threshold": 80,
+            "movie_watch_min_minutes": 30,
             "user": '',
             "exclude": '',
             "cookie": "",

@@ -12,6 +12,7 @@ const defaults = {
   private: true,
   first: true,
   threshold: 80,
+  movie_watch_min_minutes: 30,
   user: '',
   exclude: '',
   cookie: '',
@@ -48,6 +49,7 @@ function clampInt(value, fallback, min, max) {
 function save() {
   const payload = JSON.parse(JSON.stringify(local))
   payload.threshold = clampInt(payload.threshold, defaults.threshold, 1, 100)
+  payload.movie_watch_min_minutes = clampInt(payload.movie_watch_min_minutes, defaults.movie_watch_min_minutes, 0, 600)
   payload.wishlist_days = clampInt(payload.wishlist_days, defaults.wishlist_days, 1, 90)
   payload.pc_month = clampInt(payload.pc_month, defaults.pc_month, 2)
   payload.pc_num = clampInt(payload.pc_num, defaults.pc_num, 1)
@@ -85,6 +87,20 @@ function save() {
           variant="outlined"
           type="number"
           hint="默认 80%，用于第 1 集、最后一集与电影判定"
+          persistent-hint
+        />
+      </VCol>
+      <VCol cols="12" md="4">
+        <VTextField
+          v-model="local.movie_watch_min_minutes"
+          label="电影标记在看最小时长"
+          suffix="分钟"
+          min="0"
+          max="600"
+          density="compact"
+          variant="outlined"
+          type="number"
+          hint="默认 30 分钟，0 表示不限制；仅影响「在看」，不影响「看过」"
           persistent-hint
         />
       </VCol>
