@@ -28,6 +28,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import Body
 from app.schemas.types import MessageType, NotificationChannel
+from apscheduler.triggers.cron import CronTrigger
+from app.sdk.config import settings
 from app.sdk.logging import logger
 from app.plugins import _PluginBase
 
@@ -53,6 +55,8 @@ _TORRENT_CACHE: Dict[int, Dict[str, Any]] = {}
 _TORRENT_BY_KEY: Dict[str, Tuple[float, Any]] = {}
 _TORRENT_CACHE_LOCK = threading.Lock()
 _RES_LOGGED = False
+# 入库对账定时任务默认 Cron：每 6 小时整点执行一次
+DEFAULT_RECONCILE_CRON = "0 */6 * * *"
 
 # 订阅活动记录中的拒绝原因
 REASON_RULE = "不符合优先级过滤规则"
@@ -1273,6 +1277,8 @@ class SubscribeRuleNotifier(_PluginBase):
     _auto_clear_on_download = True
     # 资源全部入库后自动取消订阅（默认关闭）
     _auto_unsubscribe_on_imported = False
+    # 入库对账定时任务 Cron（默认每 6 小时整点执行一次）
+    _reconcile_cron = DEFAULT_RECONCILE_CRON
     # 需要提醒的拦截原因：rule=优先级过滤规则，filter=订阅筛选条件，best_version=洗版/升级范围
     _notify_scope: List[str] = ["rule", "filter"]
     # 同一资源的去重天数
@@ -1281,6 +1287,18 @@ class SubscribeRuleNotifier(_PluginBase):
     _max_items = 10
     # 详情页通知记录保存天数
     _history_days = 30
+
+    def _normalize_reconcile_cron(self, value: Any) -> str:
+        """校验入库对账 Cron 表达式；为空或无效时回退默认值（每 6 小时一次）。"""
+        cron = " ".join(str(value or "").split()) or DEFAULT_RECONCILE_CRON
+        try:
+            CronTrigger.from_crontab(cron, timezone=getattr(settings, "TZ", None))
+            return cron
+        except (TypeError, ValueError, KeyError) as err:
+            logger.warning(
+                f"{self.LOG_TAG}入库对账 Cron 表达式无效：{cron}（{err}），已回退默认 {DEFAULT_RECONCILE_CRON}"
+            )
+            return DEFAULT_RECONCILE_CRON
 
     def init_plugin(self, config: dict = None):
         if config:
@@ -1294,6 +1312,7 @@ class SubscribeRuleNotifier(_PluginBase):
             self._only_when_none_passed = bool(config.get("only_when_none_passed", True))
             self._auto_clear_on_download = bool(config.get("auto_clear_on_download", True))
             self._auto_unsubscribe_on_imported = bool(config.get("auto_unsubscribe_on_imported", False))
+            self._reconcile_cron = self._normalize_reconcile_cron(config.get("reconcile_cron"))
             scope = config.get("notify_scope")
             self._notify_scope = list(scope) if isinstance(scope, list) and scope else ["rule", "filter"]
             self._dedupe_days = self._to_int(config.get("dedupe_days"), 30, 1, 365)
@@ -1306,6 +1325,7 @@ class SubscribeRuleNotifier(_PluginBase):
                 "only_when_none_passed": self._only_when_none_passed,
                 "auto_clear_on_download": self._auto_clear_on_download,
                 "auto_unsubscribe_on_imported": self._auto_unsubscribe_on_imported,
+                "reconcile_cron": self._reconcile_cron,
                 "notify_scope": self._notify_scope,
                 "dedupe_days": str(self._dedupe_days),
                 "max_items": str(self._max_items),
@@ -1336,7 +1356,30 @@ class SubscribeRuleNotifier(_PluginBase):
         return []
 
     def get_service(self) -> List[Dict[str, Any]]:
-        return []
+        if not self._enabled or not (self._auto_clear_on_download or self._auto_unsubscribe_on_imported):
+            return []
+        try:
+            trigger = CronTrigger.from_crontab(
+                self._reconcile_cron,
+                timezone=getattr(settings, "TZ", None),
+            )
+        except (TypeError, ValueError, KeyError) as err:
+            logger.warning(
+                f"{self.LOG_TAG}入库对账定时任务 Cron 表达式无效：{self._reconcile_cron}（{err}），已跳过注册"
+            )
+            return []
+        return [{
+            "id": "SubscribeRuleNotifierReconcile",
+            "name": "订阅入库对账与自动取消订阅",
+            "trigger": trigger,
+            "func": self._scheduled_reconcile,
+            "kwargs": {},
+        }]
+
+    def _scheduled_reconcile(self):
+        """按 Cron 定时对账：清理已完成/已移除订阅的拦截记录，并按开关自动取消已全部入库的订阅。"""
+        logger.info(f"{self.LOG_TAG}定时对账开始（cron={self._reconcile_cron}）")
+        self._reconcile_completed_subscribes()
 
     def stop_service(self):
         # 摘除实例引用，钩子自动放行
@@ -3476,16 +3519,6 @@ class SubscribeRuleNotifier(_PluginBase):
                                                             "class": "mt-2",
                                                         },
                                                     },
-                                                    {
-                                                        "component": "VSwitch",
-                                                        "props": {
-                                                            "model": "auto_unsubscribe_on_imported",
-                                                            "label": "资源入库后自动取消订阅",
-                                                            "hint": "默认关闭；开启后剧集全部集数入库（缺失集数=0，含洗版订阅）将在详情页对账时自动删除该订阅",
-                                                            "persistent-hint": True,
-                                                            "class": "mt-2",
-                                                        },
-                                                    },
                                                 ],
                                             },
                                             {
@@ -3509,6 +3542,43 @@ class SubscribeRuleNotifier(_PluginBase):
                                                             ],
                                                         },
                                                     }
+                                                ],
+                                            },
+                                        ],
+                                    },
+                                    {
+                                        "component": "VRow",
+                                        "props": {"class": "mt-2"},
+                                        "content": [
+                                            {
+                                                "component": "VCol",
+                                                "props": {"cols": 12, "md": 5},
+                                                "content": [
+                                                    {
+                                                        "component": "VSwitch",
+                                                        "props": {
+                                                            "model": "auto_unsubscribe_on_imported",
+                                                            "label": "资源入库后自动取消订阅",
+                                                            "hint": "默认关闭；开启后剧集全部集数入库（缺失集数=0，含洗版订阅）将在详情页或定时对账时自动删除该订阅",
+                                                            "persistent-hint": True,
+                                                        },
+                                                    },
+                                                ],
+                                            },
+                                            {
+                                                "component": "VCol",
+                                                "props": {"cols": 12, "md": 7},
+                                                "content": [
+                                                    {
+                                                        "component": "VTextField",
+                                                        "props": {
+                                                            "model": "reconcile_cron",
+                                                            "label": "入库对账定时 Cron",
+                                                            "placeholder": "0 */6 * * *",
+                                                            "hint": "5 段 Cron 表达式，默认每 6 小时整点执行一次；保存后按此表达式定时对账",
+                                                            "persistent-hint": True,
+                                                        },
+                                                    },
                                                 ],
                                             },
                                         ],
@@ -3617,6 +3687,7 @@ class SubscribeRuleNotifier(_PluginBase):
             "only_when_none_passed": True,
             "auto_clear_on_download": True,
             "auto_unsubscribe_on_imported": False,
+            "reconcile_cron": DEFAULT_RECONCILE_CRON,
             "notify_scope": ["rule", "filter"],
             "dedupe_days": "30",
             "max_items": "10",
